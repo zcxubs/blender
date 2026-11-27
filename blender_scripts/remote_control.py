@@ -7,10 +7,12 @@ Cara kerja:
 - Bot menulis perintah JSON ke  $BL_IPC_DIR/cmd/<id>.json
 - Timer Blender (main thread) membaca, menjalankan, lalu menulis hasil ke
   $BL_IPC_DIR/res/<id>.json
-- Perintah yang dikenal ada di tabel COMMANDS di bawah (whitelist, tidak ada
-  eksekusi kode bebas).
+- Perintah yang dikenal ada di tabel COMMANDS di bawah. Perintah "exec"
+  menjalankan kode Python bebas (dipakai /py dan /run dari bot).
 """
 
+import contextlib
+import io
 import json
 import os
 import time
@@ -232,6 +234,42 @@ def cmd_open(args):
     return _ok(f"Dibuka: {path}")
 
 
+def cmd_exec(args):
+    """Jalankan kode Python bebas di main thread Blender.
+
+    Variabel yang tersedia: bpy, win (window pertama), screen (screen-nya).
+    Kalau kodenya satu ekspresi, nilainya ikut ditampilkan.
+    """
+    code = str(args.get("code", ""))
+    if not code.strip():
+        return _err("Kode kosong.")
+    win = _window()
+    ns = {
+        "__name__": "__telegram__",
+        "bpy": bpy,
+        "win": win,
+        "screen": win.screen if win else None,
+    }
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            try:
+                compiled = compile(code, "<telegram>", "eval")
+            except SyntaxError:
+                exec(compile(code, "<telegram>", "exec"), ns)
+            else:
+                value = eval(compiled, ns)
+                if value is not None:
+                    print(repr(value))
+    except Exception:
+        tb = "\n".join(traceback.format_exc().splitlines()[-6:])
+        partial = buf.getvalue().strip()
+        return _err((partial + "\n" if partial else "") + tb)
+    _redraw_all()
+    out = buf.getvalue().strip()
+    return _ok(out[-3500:] if out else "Kode selesai jalan (tanpa output).")
+
+
 def cmd_quit(args):
     # Dijadwalkan supaya hasil sempat ditulis dulu.
     bpy.app.timers.register(lambda: bpy.ops.wm.quit_blender(), first_interval=1.0)
@@ -249,6 +287,7 @@ COMMANDS = {
     "res": cmd_res,
     "frame": cmd_frame,
     "open": cmd_open,
+    "exec": cmd_exec,
     "quit": cmd_quit,
 }
 

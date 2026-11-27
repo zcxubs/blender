@@ -28,6 +28,9 @@ jobs:
     timeout-minutes: 345
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Jangan simpan token GitHub di .git/config; /py bisa baca file apa pun di runner.
+          persist-credentials: false
 
       - name: Install dependencies
         run: |

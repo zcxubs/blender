@@ -39,6 +39,8 @@ Begitu Blender siap, bot kirim pesan "Blender siap" ke Telegram kamu.
 | `/ws rendering` | Pindah ke workspace Rendering (juga: layout, modeling, shading, compositing, dst.) |
 | `/tab` | Daftar tab Properties |
 | `/tab render` | Buka tab Render di panel Properties (juga: output, view_layer, scene, world, object, ...) |
+| `/py <kode>` | Jalankan kode Python (bpy) langsung di Blender, output dibalas ke chat |
+| `/run open_render_tab` | Jalankan snippet dari folder `snippets/` (tanpa nama = daftar) |
 | `/render` | Mulai render frame sekarang; hasil dikirim otomatis saat selesai |
 | `/result` | Kirim hasil render terakhir (file penuh) |
 | `/engine cycles` | Ganti engine: `cycles`, `eevee`, `workbench` (Cycles dipaksa CPU) |
@@ -53,11 +55,44 @@ Begitu Blender siap, bot kirim pesan "Blender siap" ke Telegram kamu.
 
 Perintah yang mengubah tampilan otomatis membalas dengan screenshot.
 
+## Kirim kode Python dari Telegram
+
+`/py` menjalankan kode apa adanya di Blender. Variabel yang sudah tersedia: `bpy`, `win` (window Blender), `screen`.
+Kalau kodenya satu ekspresi, nilainya ikut dibalas. Bisa multi-baris, boleh dibungkus tanda ```.
+
+```
+/py print(bpy.app.version_string)
+/py bpy.context.scene.render.engine
+/py win.workspace = bpy.data.workspaces["Rendering"]
+```
+
+Buka tab Render (workspace Rendering + tab Render di Properties):
+
+```
+/py
+win.workspace = bpy.data.workspaces["Rendering"]
+[a for a in win.screen.areas if a.type == "PROPERTIES"][0].spaces.active.context = "RENDER"
+```
+
+Atau pakai snippet yang sudah disimpan di repo: `/run open_render_tab`. Tambah snippet baru dengan
+menaruh file `.py` di folder `snippets/` (nama file = nama perintah `/run`). Lewat `/run` kodenya nggak
+kena autocorrect kutip di HP, jadi lebih aman untuk kode panjang.
+
+Operator yang butuh konteks UI dibungkus begini:
+
+```python
+with bpy.context.temp_override(window=win, screen=win.screen):
+    bpy.ops.render.render("INVOKE_DEFAULT")
+```
+
 ## Keamanan
 
 - Hanya user dengan ID di `TELEGRAM_CHAT_ID` yang dilayani; pesan dari orang lain diabaikan.
-- Perintah berupa **whitelist** di `remote_control.py`; tidak ada eksekusi kode Python bebas dari Telegram.
-- Token Telegram tidak diteruskan ke proses Blender.
+- **`/py` dan `/run` menjalankan kode bebas di runner.** Artinya siapa pun yang bisa pakai akun Telegram kamu
+  bisa menjalankan kode di sana. Jaga akun Telegram-mu, dan jangan taruh secret lain di repo ini.
+  Kalau mau dimatikan, set env `ALLOW_PY=0` di langkah *Start Blender and bot* pada workflow.
+- Token Telegram tidak diteruskan ke proses Blender, dan token GitHub tidak disimpan di `.git/config`
+  (`persist-credentials: false`).
 - `/open` cuma menerima file `.blend` di dalam repo.
 
 ## Batasan yang perlu diketahui

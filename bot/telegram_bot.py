@@ -6,11 +6,13 @@ Hanya pakai stdlib Python. Konfigurasi lewat environment variable:
   TELEGRAM_CHAT_ID     ID Telegram kamu; cuma user ini yang boleh kasih perintah.
                        Kalau kosong, bot masuk "setup mode": balas ID pengirim lalu berhenti.
   IDLE_TIMEOUT_MIN     auto-stop kalau nggak ada perintah N menit (default 30)
+  ALLOW_PY             0 = matikan /py dan /run (default 1)
   DISPLAY              display Xvfb (default :99)
 """
 
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -39,6 +41,9 @@ SHOT_DIR = Path(os.environ.get("SHOT_DIR", "/tmp/bl_shots"))
 BLENDER_LOG = Path(os.environ.get("BLENDER_LOG", "/tmp/blender.log"))
 REPO_ROOT = Path(os.environ.get("GITHUB_WORKSPACE") or os.getcwd()).resolve()
 API = f"{API_BASE}/bot{TOKEN}"
+ALLOW_PY = os.environ.get("ALLOW_PY", "1") != "0"
+SNIPPET_DIR = REPO_ROOT / "snippets"
+SNIPPET_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 stop = threading.Event()
 state = {"last": time.time(), "rendering": False}
@@ -49,6 +54,8 @@ HELP = """Kode perintah Blender bot:
 /ssf - screenshot kualitas penuh (dikirim sebagai file)
 /ws [nama] - ganti workspace (tab atas). Tanpa nama = daftar. Contoh: /ws rendering
 /tab [nama] - ganti tab Properties. Contoh: /tab render, /tab output, /tab world
+/py <kode> - jalankan kode Python (bpy) langsung di Blender
+/run [nama] - jalankan snippet dari folder snippets/ (tanpa nama = daftar)
 /render - mulai render frame sekarang (hasil dikirim otomatis)
 /result - kirim hasil render terakhir (file penuh)
 /engine <cycles|eevee|workbench>
@@ -66,6 +73,8 @@ BOT_COMMANDS = [
     ("ssf", "Screenshot kualitas penuh"),
     ("ws", "Ganti workspace (mis. rendering)"),
     ("tab", "Ganti tab Properties (mis. render)"),
+    ("py", "Jalankan kode Python di Blender"),
+    ("run", "Jalankan snippet dari repo"),
     ("render", "Mulai render"),
     ("result", "Kirim hasil render terakhir"),
     ("engine", "Ganti render engine"),
@@ -205,6 +214,27 @@ def bl(chat, cmd, shot_delay=None, **args):
     return res
 
 
+def clean_code(s):
+    """Rapikan kode dari Telegram: buang ``` / `...`, dan balikin kutip pintar HP jadi kutip biasa."""
+    s = s.strip()
+    if s.startswith("```"):
+        s = s.split("\n", 1)[1] if "\n" in s else ""
+        s = s.rstrip()
+        if s.endswith("```"):
+            s = s[:-3]
+    elif len(s) > 1 and s.startswith("`") and s.endswith("`"):
+        s = s[1:-1]
+    for bad, good in (("“", '"'), ("”", '"'), ("‘", "'"), ("’", "'")):
+        s = s.replace(bad, good)
+    return s.strip()
+
+
+def list_snippets():
+    if not SNIPPET_DIR.is_dir():
+        return []
+    return sorted(p.stem for p in SNIPPET_DIR.glob("*.py") if SNIPPET_NAME_RE.match(p.stem))
+
+
 def resolve_blend(arg):
     """Path relatif repo -> path absolut, harus .blend dan ada di dalam repo."""
     p = (REPO_ROOT / arg).resolve()
@@ -226,6 +256,8 @@ def handle(chat, text):
         return
     cmd = parts[0][1:].split("@")[0].lower()
     args = parts[1:]
+    bits = text.strip().split(None, 1)  # sisanya apa adanya (newline dipertahankan) buat /py
+    raw_rest = bits[1] if len(bits) > 1 else ""
 
     if cmd in ("start", "help"):
         send(chat, HELP)
@@ -267,6 +299,30 @@ def handle(chat, text):
             send(chat, "Pakai: /open <path/relatif/file.blend> (harus ada di repo)")
         else:
             bl(chat, "open", shot_delay=2.5, timeout=60, path=str(path))
+    elif cmd == "py":
+        if not ALLOW_PY:
+            send(chat, "/py dimatikan (ALLOW_PY=0).")
+            return
+        code = clean_code(raw_rest)
+        if not code:
+            send(chat, "Pakai: /py <kode python>\nContoh: /py print(bpy.app.version_string)")
+        else:
+            bl(chat, "exec", shot_delay=1.0, timeout=60, code=code)
+    elif cmd == "run":
+        if not ALLOW_PY:
+            send(chat, "/run dimatikan (ALLOW_PY=0).")
+            return
+        name = args[0] if args else ""
+        names = list_snippets()
+        if not name:
+            send(chat, "Snippet: " + (", ".join(names) or "(belum ada)") + "\nPakai: /run <nama>")
+        elif not SNIPPET_NAME_RE.match(name) or name not in names:
+            send(chat, f"Snippet '{name}' nggak ada. Pilihan: " + (", ".join(names) or "(belum ada)"))
+        else:
+            code = (SNIPPET_DIR / f"{name}.py").read_text()
+            bl(chat, "exec", shot_delay=1.2, timeout=120, code=code)
+    elif cmd == "snippets":
+        send(chat, "Snippet: " + (", ".join(list_snippets()) or "(belum ada)"))
     elif cmd == "info":
         bl(chat, "info")
     elif cmd == "log":
