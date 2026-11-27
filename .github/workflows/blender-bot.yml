@@ -1,0 +1,96 @@
+name: Blender 4.0 + Telegram Bot
+
+on:
+  workflow_dispatch:
+    inputs:
+      idle_minutes:
+        description: "Auto-stop kalau nggak ada perintah selama N menit"
+        default: "30"
+      blend_file:
+        description: "File .blend di repo yang dibuka saat start (kosong = scene default)"
+        default: ""
+
+# Cuma boleh satu bot jalan sekaligus (dua poller dengan token sama bakal bentrok).
+concurrency:
+  group: blender-bot
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  BLENDER_VERSION: "4.0.2"
+  DISPLAY: ":99"
+
+jobs:
+  bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb imagemagick xz-utils \
+            libgl1 libgl1-mesa-dri libglx-mesa0 libegl1 \
+            libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 \
+            libsm6 libice6 libgomp1
+
+      - name: Cache Blender
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ~/blender
+          key: blender-${{ env.BLENDER_VERSION }}-linux-x64
+
+      - name: Download Blender
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/blender
+          curl -fL --retry 3 -o /tmp/blender.tar.xz \
+            "https://download.blender.org/release/Blender4.0/blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+          tar -xf /tmp/blender.tar.xz -C ~/blender --strip-components=1
+
+      - name: Start Blender and bot
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          IDLE_TIMEOUT_MIN: ${{ inputs.idle_minutes }}
+          BLEND_FILE: ${{ inputs.blend_file }}
+        run: |
+          set -euo pipefail
+          trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
+          mkdir -p /tmp/bl_ipc
+
+          # Layar virtual
+          Xvfb "$DISPLAY" -screen 0 1600x900x24 +extension GLX +render -noreset >/tmp/xvfb.log 2>&1 &
+          for _ in $(seq 1 20); do
+            [ -e /tmp/.X11-unix/X99 ] && break
+            sleep 0.5
+          done
+
+          # Blender 4.0 butuh OpenGL 4.3 -> pakai software renderer Mesa (llvmpipe).
+          # Token Telegram sengaja NGGAK diteruskan ke proses Blender.
+          ARGS=()
+          if [ -n "${BLEND_FILE}" ]; then
+            ARGS+=("${GITHUB_WORKSPACE}/${BLEND_FILE}")
+          fi
+          env -u TELEGRAM_BOT_TOKEN -u TELEGRAM_CHAT_ID \
+            LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe \
+            ~/blender/blender --window-geometry 0 0 1600 900 "${ARGS[@]}" \
+            --python "${GITHUB_WORKSPACE}/blender_scripts/remote_control.py" \
+            >/tmp/blender.log 2>&1 &
+
+          python3 "${GITHUB_WORKSPACE}/bot/telegram_bot.py"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs
+          path: |
+            /tmp/blender.log
+            /tmp/xvfb.log
+          if-no-files-found: ignore

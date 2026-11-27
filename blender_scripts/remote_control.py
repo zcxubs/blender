@@ -1,0 +1,317 @@
+"""Remote control untuk Blender 4.0 (jalan DI DALAM GUI Blender).
+
+Dijalankan lewat:
+    blender --python blender_scripts/remote_control.py
+
+Cara kerja:
+- Bot menulis perintah JSON ke  $BL_IPC_DIR/cmd/<id>.json
+- Timer Blender (main thread) membaca, menjalankan, lalu menulis hasil ke
+  $BL_IPC_DIR/res/<id>.json
+- Perintah yang dikenal ada di tabel COMMANDS di bawah (whitelist, tidak ada
+  eksekusi kode bebas).
+"""
+
+import json
+import os
+import time
+import traceback
+from pathlib import Path
+
+import bpy
+from bpy.app.handlers import persistent
+
+IPC = Path(os.environ.get("BL_IPC_DIR", "/tmp/bl_ipc"))
+CMD_DIR = IPC / "cmd"
+RES_DIR = IPC / "res"
+READY_FILE = IPC / "ready.json"
+RENDER_PNG = IPC / "last_render.png"
+RENDER_DONE = IPC / "render_done.json"
+POLL_SECONDS = 0.25
+
+for _d in (CMD_DIR, RES_DIR):
+    _d.mkdir(parents=True, exist_ok=True)
+
+# Alias nama tab Properties editor -> identifier enum Blender
+TAB_ALIASES = {
+    "TOOL": "TOOL",
+    "RENDER": "RENDER",
+    "OUTPUT": "OUTPUT",
+    "VIEW_LAYER": "VIEW_LAYER",
+    "VIEWLAYER": "VIEW_LAYER",
+    "SCENE": "SCENE",
+    "WORLD": "WORLD",
+    "COLLECTION": "COLLECTION",
+    "OBJECT": "OBJECT",
+    "MODIFIERS": "MODIFIERS",
+    "MODIFIER": "MODIFIERS",
+    "PARTICLES": "PARTICLES",
+    "PHYSICS": "PHYSICS",
+    "CONSTRAINTS": "CONSTRAINTS",
+    "DATA": "DATA",
+    "MATERIAL": "MATERIAL",
+    "TEXTURE": "TEXTURE",
+}
+
+ENGINES = {
+    "cycles": "CYCLES",
+    "eevee": "BLENDER_EEVEE",  # Blender 4.0
+    "workbench": "BLENDER_WORKBENCH",
+}
+
+
+# ---------------------------------------------------------------- helpers
+
+def _window():
+    wm = bpy.context.window_manager
+    return wm.windows[0] if wm.windows else None
+
+
+def _redraw_all():
+    wm = bpy.context.window_manager
+    for win in wm.windows:
+        for area in win.screen.areas:
+            area.tag_redraw()
+
+
+def _find_ci(collection, name):
+    """Cari item (berdasarkan .name) tanpa peduli huruf besar/kecil."""
+    name = name.strip().lower()
+    for item in collection:
+        if item.name.lower() == name:
+            return item
+    return None
+
+
+def _ok(message="", **extra):
+    out = {"ok": True, "message": message}
+    out.update(extra)
+    return out
+
+
+def _err(message):
+    return {"ok": False, "error": message}
+
+
+# --------------------------------------------------------------- commands
+
+def cmd_ping(args):
+    return _ok("pong")
+
+
+def cmd_info(args):
+    scene = bpy.context.scene
+    win = _window()
+    r = scene.render
+    lines = [
+        f"Blender {bpy.app.version_string}",
+        f"File: {bpy.data.filepath or '(belum disimpan / scene default)'}",
+        f"Scene: {scene.name}",
+        f"Workspace: {win.workspace.name if win else '-'}",
+        f"Engine: {r.engine}",
+        f"Resolusi: {r.resolution_x}x{r.resolution_y} @ {r.resolution_percentage}%",
+        f"Frame: {scene.frame_current} (range {scene.frame_start}-{scene.frame_end})",
+        f"Objek: {len(scene.objects)}",
+        f"Render jalan: {'ya' if bpy.app.is_job_running('RENDER') else 'tidak'}",
+    ]
+    return _ok("\n".join(lines), noshot=True)
+
+
+def cmd_workspace(args):
+    name = str(args.get("name", "")).strip()
+    names = [w.name for w in bpy.data.workspaces]
+    if not name:
+        return _ok("Workspace: " + ", ".join(names), noshot=True)
+    ws = _find_ci(bpy.data.workspaces, name)
+    if ws is None:
+        return _err(f"Workspace '{name}' tidak ada. Pilihan: {', '.join(names)}")
+    win = _window()
+    if win is None:
+        return _err("Tidak ada window Blender.")
+    win.workspace = ws
+    _redraw_all()
+    return _ok(f"Workspace -> {ws.name}")
+
+
+def cmd_tab(args):
+    raw = str(args.get("name", "")).strip()
+    if not raw:
+        return _ok("Tab: " + ", ".join(sorted(k.lower() for k in TAB_ALIASES)), noshot=True)
+    key = raw.upper().replace(" ", "_").replace("-", "_")
+    ident = TAB_ALIASES.get(key, key)
+    win = _window()
+    if win is None:
+        return _err("Tidak ada window Blender.")
+    areas = [a for a in win.screen.areas if a.type == "PROPERTIES"]
+    if not areas:
+        return _err("Workspace ini nggak punya Properties editor. Coba /ws layout dulu.")
+    area = areas[0]
+    try:
+        area.spaces.active.context = ident
+    except TypeError as exc:
+        return _err(f"Tab '{raw}' nggak valid/nggak tersedia sekarang. Detail: {exc}")
+    area.tag_redraw()
+    return _ok(f"Properties tab -> {ident}")
+
+
+def cmd_render(args):
+    if bpy.app.is_job_running("RENDER"):
+        return _err("Render masih jalan.")
+    win = _window()
+    if win is None:
+        return _err("Tidak ada window Blender.")
+    for f in (RENDER_DONE, RENDER_PNG):
+        try:
+            f.unlink()
+        except FileNotFoundError:
+            pass
+    with bpy.context.temp_override(window=win, screen=win.screen):
+        bpy.ops.render.render("INVOKE_DEFAULT")
+    return _ok("Render dimulai. Hasilnya otomatis dikirim kalau selesai.")
+
+
+def cmd_engine(args):
+    name = str(args.get("name", "")).strip().lower()
+    if name not in ENGINES:
+        return _err("Engine: " + ", ".join(ENGINES))
+    scene = bpy.context.scene
+    scene.render.engine = ENGINES[name]
+    if name == "cycles":
+        scene.cycles.device = "CPU"
+    _redraw_all()
+    return _ok(f"Engine -> {scene.render.engine}")
+
+
+def cmd_samples(args):
+    try:
+        n = int(args.get("n"))
+    except (TypeError, ValueError):
+        return _err("Pakai: /samples <angka>")
+    n = max(1, min(n, 4096))
+    scene = bpy.context.scene
+    if scene.render.engine == "CYCLES":
+        scene.cycles.samples = n
+    elif scene.render.engine == "BLENDER_EEVEE":
+        scene.eevee.taa_render_samples = n
+    else:
+        return _err("Engine sekarang nggak punya setting samples.")
+    _redraw_all()
+    return _ok(f"Samples -> {n}")
+
+
+def cmd_res(args):
+    try:
+        x = int(args.get("x"))
+        y = int(args.get("y"))
+        pct = int(args["pct"]) if args.get("pct") is not None else None
+    except (TypeError, ValueError):
+        return _err("Pakai: /res <lebar> <tinggi> [persen]")
+    r = bpy.context.scene.render
+    r.resolution_x = max(4, min(x, 16384))
+    r.resolution_y = max(4, min(y, 16384))
+    if pct is not None:
+        r.resolution_percentage = max(1, min(pct, 100))
+    _redraw_all()
+    return _ok(f"Resolusi -> {r.resolution_x}x{r.resolution_y} @ {r.resolution_percentage}%")
+
+
+def cmd_frame(args):
+    try:
+        n = int(args.get("n"))
+    except (TypeError, ValueError):
+        return _err("Pakai: /frame <angka>")
+    bpy.context.scene.frame_set(n)
+    _redraw_all()
+    return _ok(f"Frame -> {n}")
+
+
+def cmd_open(args):
+    path = str(args.get("path", ""))
+    if not path.lower().endswith(".blend") or not os.path.isfile(path):
+        return _err("File .blend nggak ketemu.")
+    bpy.ops.wm.open_mainfile(filepath=path)
+    return _ok(f"Dibuka: {path}")
+
+
+def cmd_quit(args):
+    # Dijadwalkan supaya hasil sempat ditulis dulu.
+    bpy.app.timers.register(lambda: bpy.ops.wm.quit_blender(), first_interval=1.0)
+    return _ok("Blender ditutup.", noshot=True)
+
+
+COMMANDS = {
+    "ping": cmd_ping,
+    "info": cmd_info,
+    "workspace": cmd_workspace,
+    "tab": cmd_tab,
+    "render": cmd_render,
+    "engine": cmd_engine,
+    "samples": cmd_samples,
+    "res": cmd_res,
+    "frame": cmd_frame,
+    "open": cmd_open,
+    "quit": cmd_quit,
+}
+
+
+# ------------------------------------------------------------ render hooks
+
+@persistent
+def _on_render_complete(scene, *_):
+    try:
+        img = bpy.data.images.get("Render Result")
+        if img is not None:
+            img.save_render(str(RENDER_PNG))
+        RENDER_DONE.write_text(json.dumps({"ok": True, "frame": scene.frame_current, "t": time.time()}))
+    except Exception:
+        traceback.print_exc()
+        RENDER_DONE.write_text(json.dumps({"ok": False, "t": time.time()}))
+
+
+@persistent
+def _on_render_cancel(scene, *_):
+    RENDER_DONE.write_text(json.dumps({"ok": False, "cancelled": True, "t": time.time()}))
+
+
+# ------------------------------------------------------------- IPC polling
+
+def _write_result(cid, result):
+    tmp = RES_DIR / f"{cid}.tmp"
+    tmp.write_text(json.dumps(result))
+    tmp.replace(RES_DIR / f"{cid}.json")
+
+
+def _dispatch(data):
+    handler = COMMANDS.get(data.get("cmd"))
+    if handler is None:
+        return _err(f"Perintah nggak dikenal: {data.get('cmd')}")
+    try:
+        return handler(data.get("args") or {})
+    except Exception as exc:  # jangan sampai timer mati
+        traceback.print_exc()
+        return _err(f"{type(exc).__name__}: {exc}")
+
+
+def _poll():
+    try:
+        for f in sorted(CMD_DIR.glob("*.json")):
+            try:
+                data = json.loads(f.read_text())
+            except Exception:
+                f.unlink(missing_ok=True)
+                continue
+            f.unlink(missing_ok=True)
+            _write_result(data.get("id", f.stem), _dispatch(data))
+    except Exception:
+        traceback.print_exc()
+    return POLL_SECONDS
+
+
+def register():
+    bpy.app.handlers.render_complete.append(_on_render_complete)
+    bpy.app.handlers.render_cancel.append(_on_render_cancel)
+    bpy.app.timers.register(_poll, first_interval=1.0, persistent=True)
+    READY_FILE.write_text(json.dumps({"version": bpy.app.version_string, "t": time.time()}))
+    print(f"[remote_control] siap, antrian di {IPC}")
+
+
+register()

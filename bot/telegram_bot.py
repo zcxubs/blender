@@ -1,0 +1,398 @@
+#!/usr/bin/env python3
+"""Bot Telegram untuk mengontrol Blender 4.0 yang jalan di GitHub Actions.
+
+Hanya pakai stdlib Python. Konfigurasi lewat environment variable:
+  TELEGRAM_BOT_TOKEN   token dari @BotFather (wajib)
+  TELEGRAM_CHAT_ID     ID Telegram kamu; cuma user ini yang boleh kasih perintah.
+                       Kalau kosong, bot masuk "setup mode": balas ID pengirim lalu berhenti.
+  IDLE_TIMEOUT_MIN     auto-stop kalau nggak ada perintah N menit (default 30)
+  DISPLAY              display Xvfb (default :99)
+"""
+
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+
+TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+OWNER = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+API_BASE = os.environ.get("TELEGRAM_API_BASE", "https://api.telegram.org").rstrip("/")
+DISPLAY = os.environ.get("DISPLAY", ":99")
+try:
+    IDLE_MIN = float(os.environ.get("IDLE_TIMEOUT_MIN") or 30)
+except ValueError:
+    IDLE_MIN = 30.0
+
+IPC = Path(os.environ.get("BL_IPC_DIR", "/tmp/bl_ipc"))
+CMD_DIR = IPC / "cmd"
+RES_DIR = IPC / "res"
+READY_FILE = IPC / "ready.json"
+RENDER_PNG = IPC / "last_render.png"
+RENDER_DONE = IPC / "render_done.json"
+SHOT_DIR = Path(os.environ.get("SHOT_DIR", "/tmp/bl_shots"))
+BLENDER_LOG = Path(os.environ.get("BLENDER_LOG", "/tmp/blender.log"))
+REPO_ROOT = Path(os.environ.get("GITHUB_WORKSPACE") or os.getcwd()).resolve()
+API = f"{API_BASE}/bot{TOKEN}"
+
+stop = threading.Event()
+state = {"last": time.time(), "rendering": False}
+
+HELP = """Kode perintah Blender bot:
+
+/ss  - screenshot layar Blender
+/ssf - screenshot kualitas penuh (dikirim sebagai file)
+/ws [nama] - ganti workspace (tab atas). Tanpa nama = daftar. Contoh: /ws rendering
+/tab [nama] - ganti tab Properties. Contoh: /tab render, /tab output, /tab world
+/render - mulai render frame sekarang (hasil dikirim otomatis)
+/result - kirim hasil render terakhir (file penuh)
+/engine <cycles|eevee|workbench>
+/samples <n> - jumlah samples
+/res <lebar> <tinggi> [persen]
+/frame <n> - pindah ke frame n
+/open <path.blend> - buka file .blend dari repo
+/info - info scene Blender
+/log [n] - n baris terakhir log Blender
+/ping - cek bot & Blender
+/stop - matikan Blender & bot"""
+
+BOT_COMMANDS = [
+    ("ss", "Screenshot layar Blender"),
+    ("ssf", "Screenshot kualitas penuh"),
+    ("ws", "Ganti workspace (mis. rendering)"),
+    ("tab", "Ganti tab Properties (mis. render)"),
+    ("render", "Mulai render"),
+    ("result", "Kirim hasil render terakhir"),
+    ("engine", "Ganti render engine"),
+    ("samples", "Atur samples"),
+    ("res", "Atur resolusi"),
+    ("frame", "Pindah frame"),
+    ("open", "Buka file .blend"),
+    ("info", "Info scene"),
+    ("log", "Log Blender"),
+    ("ping", "Cek bot"),
+    ("stop", "Matikan semuanya"),
+    ("help", "Daftar perintah"),
+]
+
+
+def log(msg):
+    print(f"[bot] {msg}", flush=True)
+
+
+# ------------------------------------------------------------- Telegram API
+
+def tg(method, params=None, timeout=40):
+    req = urllib.request.Request(
+        f"{API}/{method}",
+        data=json.dumps(params or {}).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read())
+
+
+def send(chat, text):
+    text = text or "(kosong)"
+    for i in range(0, len(text), 3900):
+        try:
+            tg("sendMessage", {"chat_id": chat, "text": text[i:i + 3900]})
+        except Exception as exc:
+            log(f"gagal kirim pesan: {type(exc).__name__}")
+
+
+def send_file(chat, path, kind="photo", caption=""):
+    path = Path(path)
+    boundary = "----bl" + uuid.uuid4().hex
+
+    def field(name, value):
+        return (
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+        ).encode()
+
+    body = field("chat_id", chat)
+    if caption:
+        body += field("caption", caption[:1000])
+    form_name = "photo" if kind == "photo" else "document"
+    body += (
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"{form_name}\"; "
+        f"filename=\"{path.name}\"\r\nContent-Type: image/png\r\n\r\n"
+    ).encode() + path.read_bytes() + b"\r\n"
+    body += f"--{boundary}--\r\n".encode()
+    req = urllib.request.Request(
+        f"{API}/send{'Photo' if kind == 'photo' else 'Document'}",
+        data=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+    try:
+        urllib.request.urlopen(req, timeout=90).read()
+    except Exception as exc:
+        log(f"gagal kirim file: {type(exc).__name__}")
+        send(chat, f"Gagal kirim gambar ({type(exc).__name__}).")
+
+
+# ------------------------------------------------------------------ Blender
+
+def blender(cmd, timeout=20, **args):
+    """Kirim perintah ke script di dalam Blender, tunggu hasilnya."""
+    cid = uuid.uuid4().hex[:12]
+    CMD_DIR.mkdir(parents=True, exist_ok=True)
+    RES_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = CMD_DIR / f"{cid}.tmp"
+    tmp.write_text(json.dumps({"id": cid, "cmd": cmd, "args": args}))
+    tmp.replace(CMD_DIR / f"{cid}.json")
+    res_file = RES_DIR / f"{cid}.json"
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if res_file.exists():
+            try:
+                data = json.loads(res_file.read_text())
+                res_file.unlink()
+                return data
+            except json.JSONDecodeError:
+                pass
+        time.sleep(0.15)
+    return {"ok": False, "error": "Blender nggak jawab (timeout). Coba /log"}
+
+
+def take_screenshot():
+    SHOT_DIR.mkdir(parents=True, exist_ok=True)
+    out = SHOT_DIR / f"shot_{int(time.time() * 1000)}.png"
+    subprocess.run(
+        ["import", "-display", DISPLAY, "-window", "root", str(out)],
+        check=True, timeout=30, capture_output=True,
+    )
+    return out
+
+
+def shot(chat, full=False, delay=0.8):
+    time.sleep(delay)  # kasih waktu Blender redraw
+    try:
+        path = take_screenshot()
+    except Exception as exc:
+        send(chat, f"Screenshot gagal: {type(exc).__name__}. Coba /log")
+        return
+    send_file(chat, path, "document" if full else "photo", "Layar Blender")
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+def tail(path, n):
+    try:
+        lines = Path(path).read_text(errors="replace").splitlines()
+    except OSError:
+        return "(log belum ada)"
+    return "\n".join(lines[-n:]) or "(log kosong)"
+
+
+def bl(chat, cmd, shot_delay=None, **args):
+    """Jalankan perintah Blender, balas hasilnya, lalu (opsional) kirim screenshot."""
+    res = blender(cmd, **args)
+    if not res.get("ok"):
+        send(chat, f"❌ {res.get('error', 'gagal')}")
+        return res
+    if res.get("message"):
+        send(chat, f"✅ {res['message']}")
+    if shot_delay is not None and not res.get("noshot"):
+        shot(chat, delay=shot_delay)
+    return res
+
+
+def resolve_blend(arg):
+    """Path relatif repo -> path absolut, harus .blend dan ada di dalam repo."""
+    p = (REPO_ROOT / arg).resolve()
+    try:
+        p.relative_to(REPO_ROOT)
+    except ValueError:
+        return None
+    if p.suffix.lower() != ".blend" or not p.is_file():
+        return None
+    return p
+
+
+# ----------------------------------------------------------------- Handlers
+
+def handle(chat, text):
+    parts = text.strip().split()
+    if not parts or not parts[0].startswith("/"):
+        send(chat, "Kirim kode perintah, contoh /ss atau /help")
+        return
+    cmd = parts[0][1:].split("@")[0].lower()
+    args = parts[1:]
+
+    if cmd in ("start", "help"):
+        send(chat, HELP)
+    elif cmd == "ping":
+        res = blender("ping", timeout=8)
+        send(chat, "pong ✅ Blender OK" if res.get("ok") else "pong, tapi Blender nggak jawab ❌")
+    elif cmd == "ss":
+        shot(chat, delay=0.3)
+    elif cmd == "ssf":
+        shot(chat, full=True, delay=0.3)
+    elif cmd == "ws":
+        bl(chat, "workspace", shot_delay=1.2, name=" ".join(args))
+    elif cmd == "tab":
+        bl(chat, "tab", shot_delay=0.8, name=" ".join(args))
+    elif cmd == "render":
+        state["rendering"] = True  # set sebelum mulai, supaya render cepat nggak balapan dengan watcher
+        res = bl(chat, "render", shot_delay=3.0)
+        if not res.get("ok"):
+            state["rendering"] = False
+    elif cmd == "result":
+        if RENDER_PNG.exists():
+            send_file(chat, RENDER_PNG, "document", "Hasil render terakhir")
+        else:
+            send(chat, "Belum ada hasil render. Jalankan /render dulu.")
+    elif cmd == "engine":
+        bl(chat, "engine", shot_delay=0.8, name=args[0] if args else "")
+    elif cmd == "samples":
+        bl(chat, "samples", shot_delay=0.8, n=args[0] if args else None)
+    elif cmd == "res":
+        if len(args) < 2:
+            send(chat, "Pakai: /res <lebar> <tinggi> [persen]")
+        else:
+            bl(chat, "res", shot_delay=0.8, x=args[0], y=args[1], pct=args[2] if len(args) > 2 else None)
+    elif cmd == "frame":
+        bl(chat, "frame", shot_delay=0.8, n=args[0] if args else None)
+    elif cmd == "open":
+        path = resolve_blend(" ".join(args)) if args else None
+        if path is None:
+            send(chat, "Pakai: /open <path/relatif/file.blend> (harus ada di repo)")
+        else:
+            bl(chat, "open", shot_delay=2.5, timeout=60, path=str(path))
+    elif cmd == "info":
+        bl(chat, "info")
+    elif cmd == "log":
+        n = int(args[0]) if args and args[0].isdigit() else 40
+        send(chat, tail(BLENDER_LOG, min(n, 120)))
+    elif cmd == "stop":
+        send(chat, "👋 Mematikan Blender dan bot.")
+        blender("quit", timeout=5)
+        stop.set()
+    else:
+        send(chat, "Kode nggak dikenal. Ketik /help")
+
+
+# -------------------------------------------------------------- Background
+
+def watch_render():
+    """Kirim hasil render otomatis begitu selesai."""
+    while not stop.is_set():
+        if RENDER_DONE.exists() and OWNER:
+            try:
+                info = json.loads(RENDER_DONE.read_text())
+                RENDER_DONE.unlink()
+            except (json.JSONDecodeError, OSError):
+                time.sleep(0.5)
+                continue
+            state["rendering"] = False
+            state["last"] = time.time()
+            if info.get("ok") and RENDER_PNG.exists():
+                send_file(OWNER, RENDER_PNG, "photo", f"✅ Render selesai (frame {info.get('frame', '?')}). /result untuk file penuh.")
+            elif info.get("cancelled"):
+                send(OWNER, "Render dibatalkan.")
+            else:
+                send(OWNER, "❌ Render gagal. Coba /log")
+        time.sleep(2)
+
+
+def wait_ready(timeout=240):
+    end = time.time() + timeout
+    while time.time() < end:
+        if READY_FILE.exists():
+            return True
+        time.sleep(1)
+    return False
+
+
+def drain_backlog():
+    """Buang pesan lama supaya perintah sesi sebelumnya nggak kejalan lagi."""
+    try:
+        res = tg("getUpdates", {"offset": -1, "timeout": 0})
+        items = res.get("result", [])
+        return items[-1]["update_id"] + 1 if items else 0
+    except Exception as exc:
+        log(f"drain gagal: {type(exc).__name__}")
+        return 0
+
+
+def main():
+    if not TOKEN:
+        print("TELEGRAM_BOT_TOKEN belum diset", file=sys.stderr)
+        return 2
+
+    offset = drain_backlog()
+
+    if OWNER:
+        if not wait_ready():
+            send(OWNER, "❌ Blender gagal start. Log terakhir:\n" + tail(BLENDER_LOG, 40))
+            return 1
+        try:
+            tg("setMyCommands", {"commands": [{"command": c, "description": d} for c, d in BOT_COMMANDS]})
+        except Exception as exc:
+            log(f"setMyCommands gagal: {type(exc).__name__}")
+        send(OWNER, f"✅ Blender siap. Auto-stop kalau idle {IDLE_MIN:g} menit.\nKetik /help untuk daftar kode.")
+        threading.Thread(target=watch_render, daemon=True).start()
+    else:
+        log("setup mode: TELEGRAM_CHAT_ID kosong")
+
+    last_poll_err = 0
+    while not stop.is_set():
+        idle = time.time() - state["last"]
+        if OWNER and not state["rendering"] and idle > IDLE_MIN * 60:
+            send(OWNER, f"💤 Idle {IDLE_MIN:g} menit, mematikan Blender dan bot. Jalankan workflow lagi untuk nyalakan.")
+            blender("quit", timeout=5)
+            break
+        if not OWNER and idle > 15 * 60:
+            break
+
+        try:
+            upd = tg("getUpdates", {"offset": offset, "timeout": 25, "allowed_updates": ["message"]}, timeout=40)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 409:
+                log("409: ada bot lain yang polling dengan token yang sama")
+            else:
+                log(f"getUpdates HTTP {exc.code}")
+            time.sleep(5)
+            continue
+        except Exception as exc:
+            if time.time() - last_poll_err > 60:
+                log(f"getUpdates gagal: {type(exc).__name__}")
+                last_poll_err = time.time()
+            time.sleep(3)
+            continue
+
+        for u in upd.get("result", []):
+            offset = u["update_id"] + 1
+            msg = u.get("message") or {}
+            text = msg.get("text")
+            if not text:
+                continue
+            chat = msg["chat"]["id"]
+            uid = str(msg.get("from", {}).get("id", ""))
+
+            if not OWNER:
+                send(chat, f"Setup mode.\nID Telegram kamu: {uid}\nSimpan sebagai secret TELEGRAM_CHAT_ID di repo, lalu jalankan ulang workflow.")
+                stop.set()
+                break
+            if uid != OWNER:
+                log("pesan dari user lain diabaikan")
+                continue
+
+            state["last"] = time.time()
+            try:
+                handle(chat, text)
+            except Exception as exc:
+                send(chat, f"Error: {type(exc).__name__}: {exc}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
