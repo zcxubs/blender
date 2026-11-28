@@ -36,7 +36,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            xvfb imagemagick xz-utils \
+            xvfb imagemagick xdotool xz-utils \
             libgl1 libgl1-mesa-dri libglx-mesa0 libegl1 \
             libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 \
             libsm6 libice6 libgomp1

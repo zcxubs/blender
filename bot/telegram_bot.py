@@ -108,6 +108,8 @@ HELP = """Kode perintah Blender bot:
 /samples <n> - jumlah samples
 /res <lebar> <tinggi> [persen]
 /frame <n> - pindah ke frame n
+/key <tombol> - tekan tombol di layar Blender (Escape, Return, ctrl+z, ...)
+/click <x> <y> - klik di posisi layar (1600x900), mis. buat nutup popup
 /open <path.blend> - buka file .blend dari repo
 /import <path> - import model dari repo (obj, fbx, glb, gltf, stl, ply, dae, abc, usd, blend)
 Kirim FILE model langsung ke chat (.obj .fbx .glb .gltf .stl .ply .dae .abc .usd/.usdz .blend, atau .zip berisi model, maks 20 MB): bot otomatis pilih importer sesuai ekstensinya
@@ -132,6 +134,8 @@ BOT_COMMANDS = [
     ("samples", "Atur samples"),
     ("res", "Atur resolusi"),
     ("frame", "Pindah frame"),
+    ("key", "Tekan tombol (mis. Escape)"),
+    ("click", "Klik posisi layar"),
     ("open", "Buka file .blend"),
     ("import", "Import model dari repo"),
     ("info", "Info scene"),
@@ -229,6 +233,22 @@ def take_screenshot():
         check=True, timeout=30, capture_output=True,
     )
     return out
+
+
+def xdo(*args):
+    """Kirim input keyboard/mouse ke layar virtual (xdotool)."""
+    env = dict(os.environ, DISPLAY=DISPLAY)
+    return subprocess.run(["xdotool", *args], env=env, check=True, timeout=10, capture_output=True)
+
+
+def dismiss_splash():
+    """Tutup splash/Quick Setup Blender yang muncul saat start: mouse digeser keluar lalu Escape."""
+    try:
+        xdo("mousemove", "1500", "120")
+        time.sleep(0.5)
+        xdo("key", "Escape")
+    except Exception as exc:
+        log(f"dismiss_splash gagal: {type(exc).__name__}")
 
 
 def shot(chat, full=False, delay=0.8):
@@ -497,6 +517,33 @@ def handle(chat, text):
         shot(chat, delay=0.3)
     elif cmd == "ssf":
         shot(chat, full=True, delay=0.3)
+    elif cmd == "key":
+        combo = args[0] if args else ""
+        if not re.fullmatch(r"[A-Za-z0-9_+]{1,40}", combo):
+            send(chat, "Pakai: /key <tombol>\nContoh: /key Escape, /key Return, /key ctrl+z")
+        else:
+            try:
+                xdo("key", combo)
+            except subprocess.CalledProcessError as exc:
+                send(chat, "❌ " + (exc.stderr or b"").decode(errors="replace").strip()[-300:])
+                return
+            except Exception as exc:
+                send(chat, f"❌ {type(exc).__name__}")
+                return
+            shot(chat, delay=0.8)
+    elif cmd == "click":
+        try:
+            x, y = int(args[0]), int(args[1])
+            assert 0 <= x < 1600 and 0 <= y < 900
+        except (IndexError, ValueError, AssertionError):
+            send(chat, "Pakai: /click <x> <y> (layar 1600x900)\nContoh: /click 800 450")
+            return
+        try:
+            xdo("mousemove", str(x), str(y), "click", "1")
+        except Exception as exc:
+            send(chat, f"❌ {type(exc).__name__}")
+            return
+        shot(chat, delay=0.8)
     elif cmd == "ws":
         bl(chat, "workspace", shot_delay=1.2, name=" ".join(args))
     elif cmd == "tab":
@@ -662,6 +709,8 @@ def main():
         if not wait_ready():
             send(OWNER, "❌ Blender gagal start. Log terakhir:\n" + tail(BLENDER_LOG, 40))
             return 1
+        time.sleep(float(os.environ.get("SPLASH_WAIT", "6")))  # tunggu splash muncul
+        dismiss_splash()
         try:
             tg("setMyCommands", {"commands": [{"command": c, "description": d} for c, d in BOT_COMMANDS]})
         except Exception as exc:

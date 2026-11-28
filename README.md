@@ -35,6 +35,8 @@ Begitu Blender siap, bot kirim pesan "Blender siap" ke Telegram kamu.
 |---|---|
 | `/ss` | Screenshot layar Blender |
 | `/ssf` | Screenshot kualitas penuh (file) |
+| `/key Escape` | Tekan tombol di layar Blender (`Escape`, `Return`, `ctrl+z`, ...); berguna buat nutup popup |
+| `/click 800 450` | Klik di posisi layar (layar 1600x900) |
 | `/ws` | Daftar workspace (tab atas) |
 | `/ws rendering` | Pindah ke workspace Rendering (juga: layout, modeling, shading, compositing, dst.) |
 | `/tab` | Daftar tab Properties |

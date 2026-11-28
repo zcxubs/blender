@@ -479,6 +479,10 @@ def _poll():
 
 
 def register():
+    try:
+        bpy.context.preferences.view.show_splash = False  # jangan munculin splash lagi
+    except Exception:
+        pass
     bpy.app.handlers.render_complete.append(_on_render_complete)
     bpy.app.handlers.render_cancel.append(_on_render_cancel)
     bpy.app.timers.register(_poll, first_interval=1.0, persistent=True)
