@@ -9,9 +9,11 @@ Hanya pakai stdlib Python. Konfigurasi lewat environment variable:
   ALLOW_PY             0 = matikan /py, /run dan /ai (default 1)
   GEMINI_API_KEY       key Gemini (gratis, aistudio.google.com/apikey) untuk /ai
   GEMINI_MODELS        daftar model dipisah koma (default gemini-3.5-flash,gemini-2.5-flash)
+  GEMINI_PRO_MODELS    model untuk /aipro (default gemini-2.5-pro,gemini-3.5-flash)
   DISPLAY              display Xvfb (default :99)
 """
 
+import base64
 import json
 import os
 import re
@@ -58,6 +60,11 @@ MODEL_EXTS = [".fbx", ".obj", ".glb", ".gltf", ".usd", ".usdz", ".usda", ".usdc"
 
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 GEMINI_BASE = os.environ.get("GEMINI_API_BASE", "https://generativelanguage.googleapis.com").rstrip("/")
+PRO_MODELS = [
+    m.strip()
+    for m in (os.environ.get("GEMINI_PRO_MODELS") or "gemini-2.5-pro,gemini-3.5-flash").split(",")
+    if m.strip()
+]
 GEMINI_MODELS = [
     m.strip()
     for m in (os.environ.get("GEMINI_MODELS") or "gemini-3.5-flash,gemini-2.5-flash").split(",")
@@ -69,9 +76,12 @@ DANGEROUS_RE = re.compile(
     r"|__import__|\bopen\s*\(|\beval\s*\(|\bexec\s*\(|\bcompile\s*\(|quit_blender|\bwipe\b|read_factory_settings"
 )
 AI_SYSTEM_PROMPT = """You write short Python (bpy) scripts for Blender 4.0.x, which is running WITH a GUI on a headless Linux server (software OpenGL, no GPU).
-The script is run with exec() on Blender's main thread. These names already exist: bpy, win (the main Window), screen (= win.screen). Only import bpy, math, mathutils or random if needed.
+The script is run with exec() on Blender's main thread. These names already exist: bpy, win (the main Window), screen (= win.screen), open_workspace(name), open_properties_tab(name). Only import bpy, math, mathutils or random if needed.
 Rules:
-- Reply with ONLY one ```python code block and nothing else. Put short Indonesian comments inside the code.
+- The user writes Indonesian. "tab X", "buka tab X", "pindah ke X" normally means the WORKSPACE tabs along the TOP of the window (Layout, Modeling, Sculpting, UV Editing, Texture Paint, Shading, Animation, Rendering, Compositing, Geometry Nodes, Scripting), NOT only the Properties editor on the right. Whenever the name matches a workspace (render -> Rendering, shading -> Shading, ...) call open_workspace("Rendering") etc. (fuzzy, case-insensitive). If a Properties tab with that name also exists (render, output, view_layer, scene, world, object, modifiers, material, ...), ALSO call open_properties_tab("render") so both are shown. Prefer these two helpers over hand-written code for navigation.
+- Reply with ONLY code blocks and nothing else: one ```python block (short Indonesian comments inside) and optionally one ```ui block. Omit the python block if no Python is needed.
+- You are given a screenshot of the Blender screen (1600x900) and the state. LOOK at the screenshot first: splash screens, Quick Setup dialogs, popups or menus may be covering the UI, and Python CANNOT close those.
+- The ui block lists physical keyboard/mouse actions on the screen, one per line, max 10: `key <combo>` (xdotool names, e.g. key Escape, key Return, key ctrl+z), `click <x> <y>` (pixel position in the 1600x900 screenshot), `wait <seconds>` (max 5). Use it to close the splash/popups (key Escape, or click the dialog's button) or to press things Python cannot reach. Pick click coordinates from the screenshot, never guess. Python runs first, then the ui actions.
 - Use the Blender 4.0 API only. The Eevee engine id is 'BLENDER_EEVEE'.
 - Switch workspace (top tabs): win.workspace = bpy.data.workspaces["Rendering"] (use the names from the state).
 - Switch Properties editor tab: find the area with a.type == "PROPERTIES" in win.screen.areas and set area.spaces.active.context to one of 'TOOL','RENDER','OUTPUT','VIEW_LAYER','SCENE','WORLD','COLLECTION','OBJECT','MODIFIERS','PARTICLES','PHYSICS','CONSTRAINTS','DATA','MATERIAL','TEXTURE'.
@@ -101,7 +111,8 @@ HELP = """Kode perintah Blender bot:
 /tab [nama] - ganti tab Properties. Contoh: /tab render, /tab output, /tab world
 /py <kode> - jalankan kode Python (bpy) langsung di Blender
 /run [nama] - jalankan snippet dari folder snippets/ (tanpa nama = daftar)
-/ai <permintaan> - minta AI bikinin kodenya (contoh: /ai buka tab render), lalu /ok buat jalanin, /batal buat buang
+/ai <permintaan> - AI liat layar lalu bikinin kode/aksi (contoh: /ai buka tab render), lalu /ok buat jalanin, /batal buat buang
+/aipro <permintaan> - sama, tapi pakai model yang lebih pintar (lebih lambat, batas gratis lebih ketat)
 /render - mulai render frame sekarang (hasil dikirim otomatis)
 /result - kirim hasil render terakhir (file penuh)
 /engine <cycles|eevee|workbench>
@@ -126,6 +137,7 @@ BOT_COMMANDS = [
     ("py", "Jalankan kode Python di Blender"),
     ("run", "Jalankan snippet dari repo"),
     ("ai", "Minta AI bikinin kode Blender"),
+    ("aipro", "Sama, model lebih pintar"),
     ("ok", "Jalankan kode dari AI"),
     ("batal", "Buang kode dari AI"),
     ("render", "Mulai render"),
@@ -225,9 +237,9 @@ def blender(cmd, timeout=20, **args):
     return {"ok": False, "error": "Blender nggak jawab (timeout). Coba /log"}
 
 
-def take_screenshot():
+def take_screenshot(ext="png"):
     SHOT_DIR.mkdir(parents=True, exist_ok=True)
-    out = SHOT_DIR / f"shot_{int(time.time() * 1000)}.png"
+    out = SHOT_DIR / f"shot_{int(time.time() * 1000)}.{ext}"
     subprocess.run(
         ["import", "-display", DISPLAY, "-window", "root", str(out)],
         check=True, timeout=30, capture_output=True,
@@ -290,15 +302,22 @@ def bl(chat, cmd, shot_delay=None, **args):
     return res
 
 
-def gemini_generate(prompt):
-    """Panggil Gemini (tier gratis). Coba model satu per satu kalau 404/429/503/respons kosong."""
+def gemini_generate(prompt, image_b64=None, models=None):
+    """Panggil Gemini (tier gratis). Coba model satu per satu kalau 404/429/503/respons kosong.
+
+    image_b64: screenshot JPEG (base64) supaya AI bisa melihat layar Blender.
+    """
+    user_parts = [{"text": prompt}]
+    if image_b64:
+        user_parts.append({"inlineData": {"mimeType": "image/jpeg", "data": image_b64}})
     body = {
         "systemInstruction": {"parts": [{"text": AI_SYSTEM_PROMPT}]},
-        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 4096},
+        "contents": [{"role": "user", "parts": user_parts}],
+        # Token "thinking" ikut terhitung di batas ini; kalau terlalu kecil jawabannya bisa kosong.
+        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 8192},
     }
     last_err = "tidak ada model yang bisa dipakai"
-    for model in GEMINI_MODELS:
+    for model in (models or GEMINI_MODELS):
         req = urllib.request.Request(
             f"{GEMINI_BASE}/v1beta/models/{model}:generateContent",
             data=json.dumps(body).encode(),
@@ -329,14 +348,68 @@ def gemini_generate(prompt):
     raise RuntimeError(last_err)
 
 
-def extract_code(text):
-    m = re.search(r"```(?:python|py)?[ \t]*\n(.*?)```", text, re.S)
-    return (m.group(1) if m else text).strip()
+UI_KEY_RE = re.compile(r"[A-Za-z0-9_+]{1,40}")
 
 
-def ask_ai(request):
+def parse_ui(text):
+    """Baca blok aksi layar dari AI. Hanya key/click/wait yang valid yang lolos (maks 10)."""
+    acts = []
+    for line in text.splitlines():
+        p = line.strip().split()
+        if not p:
+            continue
+        op = p[0].lower()
+        try:
+            if op == "key" and len(p) == 2 and UI_KEY_RE.fullmatch(p[1]):
+                acts.append(("key", p[1]))
+            elif op == "click" and len(p) == 3 and 0 <= int(p[1]) < 1600 and 0 <= int(p[2]) < 900:
+                acts.append(("click", int(p[1]), int(p[2])))
+            elif op == "wait" and len(p) == 2 and 0 < float(p[1]) <= 5:
+                acts.append(("wait", float(p[1])))
+        except ValueError:
+            continue
+    return acts[:10]
+
+
+def fmt_ui(acts):
+    return "\n".join(" ".join(str(x) for x in a) for a in acts)
+
+
+def run_ui(acts):
+    for a in acts:
+        if a[0] == "key":
+            xdo("key", a[1])
+        elif a[0] == "click":
+            xdo("mousemove", str(a[1]), str(a[2]), "click", "1")
+        else:
+            time.sleep(a[1])
+            continue
+        time.sleep(0.6)
+
+
+def extract_blocks(text):
+    """Pisahkan jawaban AI jadi (kode python, daftar aksi layar)."""
+    code, ui = "", ""
+    for lang, body in re.findall(r"```([A-Za-z]*)[ \t]*\n(.*?)```", text, re.S):
+        lang = lang.lower()
+        if lang == "ui":
+            ui += body + "\n"
+        elif lang in ("python", "py", "") and not code:
+            code = body.strip()
+    return code, parse_ui(ui)
+
+
+def ask_ai(request, models=None):
     ctx = blender("context", timeout=10)
     parts = ["STATE BLENDER SEKARANG:\n" + (ctx.get("message") if ctx.get("ok") else "(tidak tersedia)")]
+    image = None
+    try:
+        shot_path = take_screenshot("jpg")
+        image = base64.b64encode(shot_path.read_bytes()).decode()
+        shot_path.unlink()
+        parts.append("(Terlampir screenshot layar Blender saat ini, 1600x900 piksel.)")
+    except Exception as exc:
+        log(f"screenshot buat AI gagal: {type(exc).__name__}")
     if state["last_req"]:
         parts.append(
             f"PERMINTAAN SEBELUMNYA: {state['last_req']}\n"
@@ -344,7 +417,7 @@ def ask_ai(request):
             f"HASIL/ERROR SEBELUMNYA: {state['last_result'] or '(belum dijalankan)'}"
         )
     parts.append(f"USER REQUEST: {request}")
-    return extract_code(gemini_generate("\n\n".join(parts)))
+    return extract_blocks(gemini_generate("\n\n".join(parts), image, models))
 
 
 def clean_code(s):
@@ -584,7 +657,7 @@ def handle(chat, text):
             send(chat, "Pakai: /py <kode python>\nContoh: /py print(bpy.app.version_string)")
         else:
             bl(chat, "exec", shot_delay=1.0, timeout=60, code=code)
-    elif cmd == "ai":
+    elif cmd in ("ai", "aipro"):
         if not ALLOW_PY:
             send(chat, "/ai dimatikan (ALLOW_PY=0).")
             return
@@ -596,28 +669,48 @@ def handle(chat, text):
         if not request:
             send(chat, "Pakai: /ai <apa yang mau dilakukan>\nContoh: /ai buka tab render")
             return
-        send(chat, "🤖 Lagi mikir...")
+        send(chat, "🤖 Lagi mikir (sambil liat layar)..." + (" [mode pro]" if cmd == "aipro" else ""))
         try:
-            code = ask_ai(request)
+            code, ui = ask_ai(request, PRO_MODELS if cmd == "aipro" else None)
         except RuntimeError as exc:
             send(chat, f"❌ AI gagal: {exc}")
+            return
+        if not code and not ui:
+            send(chat, "AI nggak ngasih kode atau aksi yang bisa dipakai. Coba kalimat lain, atau /aipro.")
             return
         bad = DANGEROUS_RE.search(code)
         if bad:
             send(chat, f"⛔ Kode dari AI ditolak karena mengandung '{bad.group(0).strip()}'. "
                        "Coba bahasa permintaan lain, atau kirim kode sendiri lewat /py.")
             return
-        state.update(pending=code, pending_t=time.time(), last_req=request, last_code=code, last_result="")
-        send(chat, "Kode dari AI:\n\n" + code + "\n\nKetik /ok buat jalanin, /batal buat buang.")
+        shown = ("Kode dari AI:\n\n" + code) if code else "AI nggak bikin kode Python."
+        if ui:
+            shown += "\n\nAksi layar (tombol/klik):\n" + fmt_ui(ui)
+        state.update(
+            pending={"code": code, "ui": ui}, pending_t=time.time(), last_req=request,
+            last_code=code + ("\n# aksi layar:\n" + fmt_ui(ui) if ui else ""), last_result="",
+        )
+        send(chat, shown + "\n\nKetik /ok buat jalanin, /batal buat buang.")
     elif cmd == "ok":
-        code = state.get("pending")
-        if not code or time.time() - state["pending_t"] > 600:
+        job = state.get("pending")
+        if not job or time.time() - state["pending_t"] > 600:
             state["pending"] = None
             send(chat, "Nggak ada kode yang lagi nunggu. Pakai /ai dulu.")
             return
         state["pending"] = None
-        res = bl(chat, "exec", shot_delay=1.2, timeout=120, code=code)
-        state["last_result"] = str(res.get("message") or res.get("error") or "")[:500]
+        results = []
+        if job["code"]:
+            res = bl(chat, "exec", shot_delay=None, timeout=120, code=job["code"])
+            results.append(str(res.get("message") or res.get("error") or ""))
+        if job["ui"]:
+            try:
+                run_ui(job["ui"])
+                results.append("aksi layar dijalankan")
+            except Exception as exc:
+                send(chat, f"❌ Aksi layar gagal: {type(exc).__name__}")
+                results.append("aksi layar gagal")
+        state["last_result"] = " | ".join(results)[:500]
+        shot(chat, delay=1.2)
     elif cmd == "batal":
         state["pending"] = None
         send(chat, "Kode dibuang.")

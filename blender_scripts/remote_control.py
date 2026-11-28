@@ -84,6 +84,17 @@ def _find_ci(collection, name):
     return None
 
 
+def _match_workspace(name):
+    """Cocokkan nama workspace secara longgar: persis -> awalan -> mengandung (render -> Rendering)."""
+    name = name.strip().lower()
+    items = list(bpy.data.workspaces)
+    for pred in (lambda n: n == name, lambda n: n.startswith(name), lambda n: name in n):
+        hits = [w for w in items if pred(w.name.lower())]
+        if hits:
+            return hits[0]
+    return None
+
+
 def _ok(message="", **extra):
     out = {"ok": True, "message": message}
     out.update(extra)
@@ -146,7 +157,7 @@ def cmd_workspace(args):
     names = [w.name for w in bpy.data.workspaces]
     if not name:
         return _ok("Workspace: " + ", ".join(names), noshot=True)
-    ws = _find_ci(bpy.data.workspaces, name)
+    ws = _match_workspace(name)
     if ws is None:
         return _err(f"Workspace '{name}' tidak ada. Pilihan: {', '.join(names)}")
     win = _window()
@@ -260,18 +271,32 @@ def cmd_open(args):
 def cmd_exec(args):
     """Jalankan kode Python bebas di main thread Blender.
 
-    Variabel yang tersedia: bpy, win (window pertama), screen (screen-nya).
+    Variabel yang tersedia: bpy, win (window pertama), screen (screen-nya),
+    open_workspace(nama), open_properties_tab(nama).
     Kalau kodenya satu ekspresi, nilainya ikut ditampilkan.
     """
     code = str(args.get("code", ""))
     if not code.strip():
         return _err("Kode kosong.")
     win = _window()
+
+    def _helper(fn):
+        def run(name):
+            r = fn({"name": name})
+            if not r["ok"]:
+                raise ValueError(r["error"])
+            print(r["message"])
+        return run
+
     ns = {
         "__name__": "__telegram__",
         "bpy": bpy,
         "win": win,
         "screen": win.screen if win else None,
+        # Helper siap pakai: open_workspace("render") -> workspace Rendering (tab di baris atas),
+        # open_properties_tab("render") -> tab Render di panel Properties.
+        "open_workspace": _helper(cmd_workspace),
+        "open_properties_tab": _helper(cmd_tab),
     }
     buf = io.StringIO()
     try:
