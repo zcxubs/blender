@@ -15,6 +15,7 @@ Hanya pakai stdlib Python. Konfigurasi lewat environment variable:
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -22,6 +23,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+import zipfile
 from pathlib import Path
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
@@ -46,6 +48,13 @@ API = f"{API_BASE}/bot{TOKEN}"
 ALLOW_PY = os.environ.get("ALLOW_PY", "1") != "0"
 SNIPPET_DIR = REPO_ROOT / "snippets"
 SNIPPET_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+UPLOAD_DIR = Path(os.environ.get("BL_UPLOAD_DIR", "/tmp/bl_uploads"))
+TG_FILE_LIMIT = 20 * 1024 * 1024  # batas download Bot API Telegram
+ZIP_MAX_FILES = 2000
+ZIP_MAX_BYTES = 500 * 1024 * 1024
+# Urutan pilihan kalau di dalam zip ada beberapa file model.
+MODEL_EXTS = [".fbx", ".obj", ".glb", ".gltf", ".usd", ".usdz", ".usda", ".usdc", ".dae", ".abc", ".stl", ".ply", ".blend"]
 
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 GEMINI_BASE = os.environ.get("GEMINI_API_BASE", "https://generativelanguage.googleapis.com").rstrip("/")
@@ -100,6 +109,8 @@ HELP = """Kode perintah Blender bot:
 /res <lebar> <tinggi> [persen]
 /frame <n> - pindah ke frame n
 /open <path.blend> - buka file .blend dari repo
+/import <path> - import model dari repo (obj, fbx, glb, gltf, stl, ply, dae, abc, usd, blend)
+Kirim FILE model langsung ke chat (.obj .fbx .glb .gltf .stl .ply .dae .abc .usd/.usdz .blend, atau .zip berisi model, maks 20 MB): bot otomatis pilih importer sesuai ekstensinya
 /info - info scene Blender
 /log [n] - n baris terakhir log Blender
 /ping - cek bot & Blender
@@ -122,6 +133,7 @@ BOT_COMMANDS = [
     ("res", "Atur resolusi"),
     ("frame", "Pindah frame"),
     ("open", "Buka file .blend"),
+    ("import", "Import model dari repo"),
     ("info", "Info scene"),
     ("log", "Log Blender"),
     ("ping", "Cek bot"),
@@ -336,6 +348,122 @@ def list_snippets():
     return sorted(p.stem for p in SNIPPET_DIR.glob("*.py") if SNIPPET_NAME_RE.match(p.stem))
 
 
+def safe_name(name):
+    return re.sub(r"[^A-Za-z0-9._-]", "_", Path(name or "").name)[:80] or "upload"
+
+
+def download_file(file_id, dest):
+    """Unduh file kiriman user lewat Bot API (maks ~20 MB)."""
+    info = tg("getFile", {"file_id": file_id})
+    if not info.get("ok"):
+        raise RuntimeError("Telegram menolak getFile")
+    req = urllib.request.Request(f"{API_BASE}/file/bot{TOKEN}/{info['result']['file_path']}")
+    total = 0
+    with urllib.request.urlopen(req, timeout=120) as resp, open(dest, "wb") as out:
+        while True:
+            chunk = resp.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > TG_FILE_LIMIT + 1024 * 1024:
+                raise RuntimeError("File kegedean")
+            out.write(chunk)
+
+
+def unpack_zip(zpath, dest):
+    """Ekstrak zip dengan aman (anti zip-slip, symlink, zip bomb). Return daftar file model, terbaik duluan."""
+    dest.mkdir(parents=True, exist_ok=True)
+    root = dest.resolve()
+    total = 0
+    with zipfile.ZipFile(zpath) as z:
+        infos = z.infolist()
+        if len(infos) > ZIP_MAX_FILES:
+            raise RuntimeError("Zip isinya kebanyakan file.")
+        for info in infos:
+            if info.is_dir():
+                continue
+            parts = Path(info.filename).parts
+            if "__MACOSX" in parts or Path(info.filename).name.startswith("."):
+                continue  # sampah bawaan macOS / file tersembunyi, nggak perlu diekstrak
+            target = (root / info.filename).resolve()
+            try:
+                target.relative_to(root)
+            except ValueError:
+                continue  # coba keluar folder (zip-slip), lewati
+            if (info.external_attr >> 16) & 0o170000 == 0o120000:
+                continue  # symlink
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with z.open(info) as src, open(target, "wb") as out:
+                while True:
+                    chunk = src.read(65536)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > ZIP_MAX_BYTES:
+                        raise RuntimeError("Isi zip kegedean.")
+                    out.write(chunk)
+    models = [
+        p for p in root.rglob("*")
+        if p.is_file() and p.suffix.lower() in MODEL_EXTS and "__MACOSX" not in p.parts and not p.name.startswith(".")
+    ]
+    models.sort(key=lambda p: (MODEL_EXTS.index(p.suffix.lower()), len(p.relative_to(root).parts), str(p)))
+    return models
+
+
+def import_into_blender(chat, path):
+    return bl(chat, "import_model", shot_delay=2.5, timeout=180, path=str(path))
+
+
+def handle_document(chat, doc):
+    """User kirim file: pilih importer Blender berdasarkan ekstensi (.obj -> OBJ, .fbx -> FBX, ...)."""
+    name = safe_name(doc.get("file_name"))
+    ext = Path(name).suffix.lower()
+    if ext != ".zip" and ext not in MODEL_EXTS:
+        send(chat, f"Format '{ext or name}' belum didukung.\nBisa: " + " ".join(MODEL_EXTS) + " atau .zip berisi model.")
+        return
+    if (doc.get("file_size") or 0) > TG_FILE_LIMIT:
+        send(chat, "File lebih dari 20 MB, nggak bisa diterima bot Telegram. Taruh file-nya di repo lalu pakai /import <path/di/repo>.")
+        return
+    dest_dir = UPLOAD_DIR / f"{int(time.time())}_{uuid.uuid4().hex[:6]}"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    target = dest_dir / name
+    send(chat, f"⬇️ Mengunduh {name}...")
+    try:
+        download_file(doc["file_id"], target)
+    except urllib.error.HTTPError as exc:
+        send(chat, "❌ Gagal unduh (file terlalu besar atau Telegram menolak)." if exc.code == 400 else f"❌ Gagal unduh: HTTP {exc.code}")
+        return
+    except Exception as exc:
+        send(chat, f"❌ Gagal unduh: {exc}")
+        return
+    if ext == ".zip":
+        try:
+            models = unpack_zip(target, dest_dir / "isi")
+        except (RuntimeError, zipfile.BadZipFile) as exc:
+            send(chat, f"❌ Zip bermasalah: {exc}")
+            return
+        if not models:
+            send(chat, "Di dalam zip nggak ada file model yang didukung (" + " ".join(MODEL_EXTS) + ").")
+            return
+        root = dest_dir / "isi"
+        note = f"📦 Zip: {len(models)} file model, dipakai {models[0].relative_to(root.resolve())}"
+        send(chat, note)
+        target = models[0]
+    import_into_blender(chat, target)
+
+
+def resolve_model(arg):
+    """Path relatif repo -> path absolut file model yang didukung, atau None."""
+    p = (REPO_ROOT / arg).resolve()
+    try:
+        p.relative_to(REPO_ROOT)
+    except ValueError:
+        return None
+    if p.suffix.lower() not in MODEL_EXTS or not p.is_file():
+        return None
+    return p
+
+
 def resolve_blend(arg):
     """Path relatif repo -> path absolut, harus .blend dan ada di dalam repo."""
     p = (REPO_ROOT / arg).resolve()
@@ -461,6 +589,12 @@ def handle(chat, text):
             bl(chat, "exec", shot_delay=1.2, timeout=120, code=code)
     elif cmd == "snippets":
         send(chat, "Snippet: " + (", ".join(list_snippets()) or "(belum ada)"))
+    elif cmd == "import":
+        path = resolve_model(" ".join(args)) if args else None
+        if path is None:
+            send(chat, "Pakai: /import <path/relatif/model> (harus ada di repo, format: " + " ".join(MODEL_EXTS) + ")")
+        else:
+            import_into_blender(chat, path)
     elif cmd == "info":
         bl(chat, "info")
     elif cmd == "log":
@@ -567,7 +701,8 @@ def main():
             offset = u["update_id"] + 1
             msg = u.get("message") or {}
             text = msg.get("text")
-            if not text:
+            doc = msg.get("document")
+            if not text and not doc:
                 continue
             chat = msg["chat"]["id"]
             uid = str(msg.get("from", {}).get("id", ""))
@@ -582,7 +717,10 @@ def main():
 
             state["last"] = time.time()
             try:
-                handle(chat, text)
+                if doc:
+                    handle_document(chat, doc)
+                else:
+                    handle(chat, text)
             except Exception as exc:
                 send(chat, f"Error: {type(exc).__name__}: {exc}")
     return 0

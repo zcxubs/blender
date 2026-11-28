@@ -86,6 +86,26 @@ with bpy.context.temp_override(window=win, screen=win.screen):
     bpy.ops.render.render("INVOKE_DEFAULT")
 ```
 
+## Upload model dari Telegram
+
+Kirim file model ke chat sebagai **file/dokumen** (di Telegram pilih Attach → File, bukan Gallery). Bot otomatis
+pilih importer Blender sesuai ekstensinya, lalu zoom ke objek barunya dan kirim screenshot.
+
+| Ekstensi | Importer |
+|---|---|
+| `.obj` | OBJ |
+| `.fbx` | FBX |
+| `.glb` `.gltf` | glTF |
+| `.stl` `.ply` | STL / PLY |
+| `.dae` `.abc` | Collada / Alembic |
+| `.usd` `.usda` `.usdc` `.usdz` | USD |
+| `.blend` | dibuka sebagai scene (menggantikan scene sekarang) |
+| `.zip` | diekstrak, lalu model di dalamnya diimport (prioritas: fbx, obj, glb, ...) |
+
+Batas dari Telegram: file maksimal **20 MB**. Untuk file lebih besar, commit ke repo lalu pakai `/import path/di/repo.fbx`.
+Kalau model di dalam zip punya tekstur, taruh satu zip supaya teksturnya ikut terbaca.
+Pesan `Ukuran terbesar ~N unit` membantu kalau modelnya kegedean atau kekecilan (beda satuan antar software).
+
 ## Minta AI bikinin kode (`/ai`)
 
 Tulis maunya dengan bahasa biasa, AI (Gemini, tier gratis) yang bikin kode bpy-nya:

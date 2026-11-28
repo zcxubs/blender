@@ -293,6 +293,114 @@ def cmd_exec(args):
     return _ok(out[-3500:] if out else "Kode selesai jalan (tanpa output).")
 
 
+# Importer per ekstensi: (modul operator, nama operator, addon yang harus aktif kalau operatornya belum ada).
+# Dicoba berurutan; yang pertama tersedia di Blender ini yang dipakai.
+IMPORTERS = {
+    ".obj": [("wm", "obj_import", None), ("import_scene", "obj", "io_scene_obj")],
+    ".fbx": [("import_scene", "fbx", "io_scene_fbx")],
+    ".glb": [("import_scene", "gltf", "io_scene_gltf2")],
+    ".gltf": [("import_scene", "gltf", "io_scene_gltf2")],
+    ".stl": [("wm", "stl_import", None), ("import_mesh", "stl", "io_mesh_stl")],
+    ".ply": [("wm", "ply_import", None), ("import_mesh", "ply", "io_mesh_ply")],
+    ".dae": [("wm", "collada_import", None)],
+    ".abc": [("wm", "alembic_import", None)],
+    ".usd": [("wm", "usd_import", None)],
+    ".usda": [("wm", "usd_import", None)],
+    ".usdc": [("wm", "usd_import", None)],
+    ".usdz": [("wm", "usd_import", None)],
+}
+
+
+def _import_roots():
+    roots = [os.environ.get("BL_UPLOAD_DIR", "/tmp/bl_uploads")]
+    if os.environ.get("GITHUB_WORKSPACE"):
+        roots.append(os.environ["GITHUB_WORKSPACE"])
+    return [os.path.realpath(r) for r in roots]
+
+
+def _path_allowed(path):
+    return any(path == r or path.startswith(r + os.sep) for r in _import_roots())
+
+
+def _find_importer(mod, name, addon):
+    cls = f"{mod.upper()}_OT_{name}"
+    if getattr(bpy.types, cls, None) is None and addon:
+        try:
+            import addon_utils
+            addon_utils.enable(addon, default_set=False, persistent=False)
+        except Exception:
+            traceback.print_exc()
+    if getattr(bpy.types, cls, None) is None:
+        return None
+    return getattr(getattr(bpy.ops, mod), name)
+
+
+def _view_selected_once():
+    """Dipanggil timer satu kali: zoom 3D viewport ke objek yang baru di-import."""
+    try:
+        win = _window()
+        area = next((a for a in win.screen.areas if a.type == "VIEW_3D"), None)
+        if area is None:
+            return None
+        region = next((r for r in area.regions if r.type == "WINDOW"), None)
+        with bpy.context.temp_override(window=win, screen=win.screen, area=area, region=region):
+            bpy.ops.view3d.view_selected()
+    except Exception:
+        traceback.print_exc()
+    return None  # sekali saja
+
+
+def cmd_import_model(args):
+    path = os.path.realpath(str(args.get("path", "")))
+    if not _path_allowed(path) or not os.path.isfile(path):
+        return _err("File nggak ketemu atau lokasinya nggak diizinkan.")
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".blend":
+        return cmd_open({"path": path})
+    candidates = IMPORTERS.get(ext)
+    if not candidates:
+        return _err(f"Format {ext} belum didukung. Yang bisa: .blend, " + ", ".join(sorted(IMPORTERS)))
+    op = None
+    for mod, name, addon in candidates:
+        op = _find_importer(mod, name, addon)
+        if op is not None:
+            break
+    if op is None:
+        return _err(f"Importer untuk {ext} nggak tersedia di Blender ini.")
+    win = _window()
+    if win is None:
+        return _err("Tidak ada window Blender.")
+    scene = bpy.context.scene
+    before = {o.name for o in scene.objects}
+    try:
+        with bpy.context.temp_override(window=win, screen=win.screen):
+            result = op(filepath=path)
+    except Exception as exc:
+        return _err(f"Import {ext} gagal: {exc}")
+    if "FINISHED" not in result:
+        return _err(f"Import {ext} nggak selesai: {result}")
+    new = [o for o in scene.objects if o.name not in before]
+    for o in scene.objects:
+        o.select_set(False)
+    for o in new:
+        o.select_set(True)
+    if new:
+        bpy.context.view_layer.objects.active = new[0]
+    # Pastikan ada 3D viewport yang kelihatan, lalu zoom ke objek baru.
+    if not any(a.type == "VIEW_3D" for a in win.screen.areas):
+        layout = bpy.data.workspaces.get("Layout")
+        if layout is not None:
+            win.workspace = layout
+    bpy.app.timers.register(_view_selected_once, first_interval=0.8)
+    _redraw_all()
+    names = ", ".join(o.name for o in new[:8]) + (" ..." if len(new) > 8 else "")
+    biggest = max((max(o.dimensions) for o in new if hasattr(o, "dimensions")), default=0)
+    msg = f"Import {ext} OK: {len(new)} objek baru" + (f" ({names})" if new else "")
+    if new:
+        msg += f"\nUkuran terbesar ~{biggest:.2f} unit (kalau kegedean/kekecilan, ubah scale)"
+    return _ok(msg)
+
+
 def cmd_quit(args):
     # Dijadwalkan supaya hasil sempat ditulis dulu.
     bpy.app.timers.register(lambda: bpy.ops.wm.quit_blender(), first_interval=1.0)
@@ -312,6 +420,7 @@ COMMANDS = {
     "frame": cmd_frame,
     "open": cmd_open,
     "exec": cmd_exec,
+    "import_model": cmd_import_model,
     "quit": cmd_quit,
 }
 
