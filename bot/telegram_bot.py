@@ -183,8 +183,12 @@ def shot(chat, full=False, delay=0.8):
     time.sleep(delay)  # kasih waktu Blender redraw
     try:
         path = take_screenshot()
+    except subprocess.CalledProcessError as exc:
+        err = (exc.stderr or b"").decode(errors="replace").strip()[-600:]
+        send(chat, f"Screenshot gagal (kode {exc.returncode}): {err or 'tanpa pesan'}\nCoba /log")
+        return
     except Exception as exc:
-        send(chat, f"Screenshot gagal: {type(exc).__name__}. Coba /log")
+        send(chat, f"Screenshot gagal: {type(exc).__name__}: {str(exc)[:300]}\nCoba /log")
         return
     send_file(chat, path, "document" if full else "photo", "Layar Blender")
     try:
