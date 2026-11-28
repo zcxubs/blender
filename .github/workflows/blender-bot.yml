@@ -60,6 +60,7 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           IDLE_TIMEOUT_MIN: ${{ inputs.idle_minutes }}
           BLEND_FILE: ${{ inputs.blend_file }}
         run: |
@@ -75,12 +76,12 @@ jobs:
           done
 
           # Blender 4.0 butuh OpenGL 4.3 -> pakai software renderer Mesa (llvmpipe).
-          # Token Telegram sengaja NGGAK diteruskan ke proses Blender.
+          # Token Telegram dan key Gemini sengaja NGGAK diteruskan ke proses Blender.
           ARGS=()
           if [ -n "${BLEND_FILE}" ]; then
             ARGS+=("${GITHUB_WORKSPACE}/${BLEND_FILE}")
           fi
-          env -u TELEGRAM_BOT_TOKEN -u TELEGRAM_CHAT_ID \
+          env -u TELEGRAM_BOT_TOKEN -u TELEGRAM_CHAT_ID -u GEMINI_API_KEY \
             LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe \
             ~/blender/blender --window-geometry 0 0 1600 900 "${ARGS[@]}" \
             --python "${GITHUB_WORKSPACE}/blender_scripts/remote_control.py" \

@@ -41,6 +41,7 @@ Begitu Blender siap, bot kirim pesan "Blender siap" ke Telegram kamu.
 | `/tab render` | Buka tab Render di panel Properties (juga: output, view_layer, scene, world, object, ...) |
 | `/py <kode>` | Jalankan kode Python (bpy) langsung di Blender, output dibalas ke chat |
 | `/run open_render_tab` | Jalankan snippet dari folder `snippets/` (tanpa nama = daftar) |
+| `/ai buka tab render` | Minta AI (Gemini) bikinin kodenya; bot tampilkan kode, lalu `/ok` jalanin atau `/batal` buang |
 | `/render` | Mulai render frame sekarang; hasil dikirim otomatis saat selesai |
 | `/result` | Kirim hasil render terakhir (file penuh) |
 | `/engine cycles` | Ganti engine: `cycles`, `eevee`, `workbench` (Cycles dipaksa CPU) |
@@ -84,6 +85,26 @@ Operator yang butuh konteks UI dibungkus begini:
 with bpy.context.temp_override(window=win, screen=win.screen):
     bpy.ops.render.render("INVOKE_DEFAULT")
 ```
+
+## Minta AI bikinin kode (`/ai`)
+
+Tulis maunya dengan bahasa biasa, AI (Gemini, tier gratis) yang bikin kode bpy-nya:
+
+```
+/ai buka tab render
+/ai ganti engine ke eevee dan resolusi 1280x720
+/ai coba perbaiki          <- follow-up: AI tahu permintaan, kode, dan hasil/error sebelumnya
+```
+
+Bot mengirim kode yang dibuat AI ke chat. Baca dulu, lalu `/ok` untuk menjalankan atau `/batal` untuk membuang.
+AI juga dikasih keadaan Blender sekarang (workspace, tab Properties, objek, engine), jadi jawabannya nyambung.
+Kode yang mengandung `os`, `sys`, `subprocess`, `open(`, `eval`, dll. otomatis ditolak.
+
+Setup: bikin API key gratis di <https://aistudio.google.com/apikey>, simpan sebagai secret repo
+`GEMINI_API_KEY`, lalu jalankan ulang workflow. Model default `gemini-3.5-flash`, kalau gagal/kena batas
+otomatis coba `gemini-2.5-flash` (bisa diubah lewat env `GEMINI_MODELS`). Tier gratis ada batas pemakaian
+per menit/hari, dan menurut Google data tier gratis bisa dipakai untuk memperbaiki produk mereka, jadi
+jangan kirim hal rahasia di `/ai`.
 
 ## Keamanan
 

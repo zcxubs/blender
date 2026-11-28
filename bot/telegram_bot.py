@@ -6,7 +6,9 @@ Hanya pakai stdlib Python. Konfigurasi lewat environment variable:
   TELEGRAM_CHAT_ID     ID Telegram kamu; cuma user ini yang boleh kasih perintah.
                        Kalau kosong, bot masuk "setup mode": balas ID pengirim lalu berhenti.
   IDLE_TIMEOUT_MIN     auto-stop kalau nggak ada perintah N menit (default 30)
-  ALLOW_PY             0 = matikan /py dan /run (default 1)
+  ALLOW_PY             0 = matikan /py, /run dan /ai (default 1)
+  GEMINI_API_KEY       key Gemini (gratis, aistudio.google.com/apikey) untuk /ai
+  GEMINI_MODELS        daftar model dipisah koma (default gemini-3.5-flash,gemini-2.5-flash)
   DISPLAY              display Xvfb (default :99)
 """
 
@@ -45,8 +47,42 @@ ALLOW_PY = os.environ.get("ALLOW_PY", "1") != "0"
 SNIPPET_DIR = REPO_ROOT / "snippets"
 SNIPPET_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
+GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+GEMINI_BASE = os.environ.get("GEMINI_API_BASE", "https://generativelanguage.googleapis.com").rstrip("/")
+GEMINI_MODELS = [
+    m.strip()
+    for m in (os.environ.get("GEMINI_MODELS") or "gemini-3.5-flash,gemini-2.5-flash").split(",")
+    if m.strip()
+]
+# Kode dari AI yang mengandung ini ditolak (pakai /py sendiri kalau memang butuh).
+DANGEROUS_RE = re.compile(
+    r"\b(os|sys|subprocess|socket|shutil|urllib|requests|ctypes|importlib|pathlib|http|ftplib)\b"
+    r"|__import__|\bopen\s*\(|\beval\s*\(|\bexec\s*\(|\bcompile\s*\(|quit_blender|\bwipe\b|read_factory_settings"
+)
+AI_SYSTEM_PROMPT = """You write short Python (bpy) scripts for Blender 4.0.x, which is running WITH a GUI on a headless Linux server (software OpenGL, no GPU).
+The script is run with exec() on Blender's main thread. These names already exist: bpy, win (the main Window), screen (= win.screen). Only import bpy, math, mathutils or random if needed.
+Rules:
+- Reply with ONLY one ```python code block and nothing else. Put short Indonesian comments inside the code.
+- Use the Blender 4.0 API only. The Eevee engine id is 'BLENDER_EEVEE'.
+- Switch workspace (top tabs): win.workspace = bpy.data.workspaces["Rendering"] (use the names from the state).
+- Switch Properties editor tab: find the area with a.type == "PROPERTIES" in win.screen.areas and set area.spaces.active.context to one of 'TOOL','RENDER','OUTPUT','VIEW_LAYER','SCENE','WORLD','COLLECTION','OBJECT','MODIFIERS','PARTICLES','PHYSICS','CONSTRAINTS','DATA','MATERIAL','TEXTURE'.
+- Change what an editor area shows: area.type = 'VIEW_3D' / 'NODE_EDITOR' / 'IMAGE_EDITOR' / 'OUTLINER' etc.
+- Operators that need UI context: with bpy.context.temp_override(window=win, screen=win.screen): ...
+- Start a render: inside that override call bpy.ops.render.render('INVOKE_DEFAULT').
+- Use print() to report what you did or found.
+- Never use os, sys, subprocess, sockets, network, open(), eval, exec, and never delete or overwrite files. Never quit Blender.
+- Keep the code minimal. If the request is impossible or unclear, write code that only prints a short explanation in Indonesian."""
+
 stop = threading.Event()
-state = {"last": time.time(), "rendering": False}
+state = {
+    "last": time.time(),
+    "rendering": False,
+    "pending": None,      # kode dari AI yang nunggu /ok
+    "pending_t": 0.0,
+    "last_req": "",       # permintaan /ai terakhir (konteks buat follow-up)
+    "last_code": "",
+    "last_result": "",
+}
 
 HELP = """Kode perintah Blender bot:
 
@@ -56,6 +92,7 @@ HELP = """Kode perintah Blender bot:
 /tab [nama] - ganti tab Properties. Contoh: /tab render, /tab output, /tab world
 /py <kode> - jalankan kode Python (bpy) langsung di Blender
 /run [nama] - jalankan snippet dari folder snippets/ (tanpa nama = daftar)
+/ai <permintaan> - minta AI bikinin kodenya (contoh: /ai buka tab render), lalu /ok buat jalanin, /batal buat buang
 /render - mulai render frame sekarang (hasil dikirim otomatis)
 /result - kirim hasil render terakhir (file penuh)
 /engine <cycles|eevee|workbench>
@@ -75,6 +112,9 @@ BOT_COMMANDS = [
     ("tab", "Ganti tab Properties (mis. render)"),
     ("py", "Jalankan kode Python di Blender"),
     ("run", "Jalankan snippet dari repo"),
+    ("ai", "Minta AI bikinin kode Blender"),
+    ("ok", "Jalankan kode dari AI"),
+    ("batal", "Buang kode dari AI"),
     ("render", "Mulai render"),
     ("result", "Kirim hasil render terakhir"),
     ("engine", "Ganti render engine"),
@@ -218,6 +258,63 @@ def bl(chat, cmd, shot_delay=None, **args):
     return res
 
 
+def gemini_generate(prompt):
+    """Panggil Gemini (tier gratis). Coba model satu per satu kalau 404/429/503/respons kosong."""
+    body = {
+        "systemInstruction": {"parts": [{"text": AI_SYSTEM_PROMPT}]},
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 4096},
+    }
+    last_err = "tidak ada model yang bisa dipakai"
+    for model in GEMINI_MODELS:
+        req = urllib.request.Request(
+            f"{GEMINI_BASE}/v1beta/models/{model}:generateContent",
+            data=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=90) as resp:
+                data = json.loads(resp.read())
+        except urllib.error.HTTPError as exc:
+            try:
+                detail = json.loads(exc.read()).get("error", {}).get("message", "")
+            except Exception:
+                detail = ""
+            if exc.code in (404, 429, 503):
+                last_err = f"{model}: HTTP {exc.code}" + (" (kena batas gratis, coba lagi sebentar)" if exc.code == 429 else "")
+                continue
+            raise RuntimeError(f"HTTP {exc.code} dari Gemini: {detail[:200] or 'cek GEMINI_API_KEY'}")
+        except Exception as exc:
+            last_err = f"{model}: {type(exc).__name__}"
+            continue
+        cands = data.get("candidates") or []
+        parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
+        text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+        if text.strip():
+            return text
+        reason = cands[0].get("finishReason", "?") if cands else (data.get("promptFeedback") or {}).get("blockReason", "?")
+        last_err = f"{model}: respons kosong ({reason})"
+    raise RuntimeError(last_err)
+
+
+def extract_code(text):
+    m = re.search(r"```(?:python|py)?[ \t]*\n(.*?)```", text, re.S)
+    return (m.group(1) if m else text).strip()
+
+
+def ask_ai(request):
+    ctx = blender("context", timeout=10)
+    parts = ["STATE BLENDER SEKARANG:\n" + (ctx.get("message") if ctx.get("ok") else "(tidak tersedia)")]
+    if state["last_req"]:
+        parts.append(
+            f"PERMINTAAN SEBELUMNYA: {state['last_req']}\n"
+            f"KODE SEBELUMNYA:\n{state['last_code']}\n"
+            f"HASIL/ERROR SEBELUMNYA: {state['last_result'] or '(belum dijalankan)'}"
+        )
+    parts.append(f"USER REQUEST: {request}")
+    return extract_code(gemini_generate("\n\n".join(parts)))
+
+
 def clean_code(s):
     """Rapikan kode dari Telegram: buang ``` / `...`, dan balikin kutip pintar HP jadi kutip biasa."""
     s = s.strip()
@@ -312,6 +409,43 @@ def handle(chat, text):
             send(chat, "Pakai: /py <kode python>\nContoh: /py print(bpy.app.version_string)")
         else:
             bl(chat, "exec", shot_delay=1.0, timeout=60, code=code)
+    elif cmd == "ai":
+        if not ALLOW_PY:
+            send(chat, "/ai dimatikan (ALLOW_PY=0).")
+            return
+        if not GEMINI_KEY:
+            send(chat, "GEMINI_API_KEY belum diset. Bikin key gratis di aistudio.google.com/apikey, "
+                       "simpan sebagai secret GEMINI_API_KEY di repo, lalu jalankan ulang workflow.")
+            return
+        request = raw_rest.strip()
+        if not request:
+            send(chat, "Pakai: /ai <apa yang mau dilakukan>\nContoh: /ai buka tab render")
+            return
+        send(chat, "🤖 Lagi mikir...")
+        try:
+            code = ask_ai(request)
+        except RuntimeError as exc:
+            send(chat, f"❌ AI gagal: {exc}")
+            return
+        bad = DANGEROUS_RE.search(code)
+        if bad:
+            send(chat, f"⛔ Kode dari AI ditolak karena mengandung '{bad.group(0).strip()}'. "
+                       "Coba bahasa permintaan lain, atau kirim kode sendiri lewat /py.")
+            return
+        state.update(pending=code, pending_t=time.time(), last_req=request, last_code=code, last_result="")
+        send(chat, "Kode dari AI:\n\n" + code + "\n\nKetik /ok buat jalanin, /batal buat buang.")
+    elif cmd == "ok":
+        code = state.get("pending")
+        if not code or time.time() - state["pending_t"] > 600:
+            state["pending"] = None
+            send(chat, "Nggak ada kode yang lagi nunggu. Pakai /ai dulu.")
+            return
+        state["pending"] = None
+        res = bl(chat, "exec", shot_delay=1.2, timeout=120, code=code)
+        state["last_result"] = str(res.get("message") or res.get("error") or "")[:500]
+    elif cmd == "batal":
+        state["pending"] = None
+        send(chat, "Kode dibuang.")
     elif cmd == "run":
         if not ALLOW_PY:
             send(chat, "/run dimatikan (ALLOW_PY=0).")

@@ -118,6 +118,29 @@ def cmd_info(args):
     return _ok("\n".join(lines), noshot=True)
 
 
+def cmd_context(args):
+    """Ringkasan keadaan Blender sekarang; dipakai bot sebagai konteks untuk AI."""
+    scene = bpy.context.scene
+    win = _window()
+    props = [a for a in win.screen.areas if a.type == "PROPERTIES"] if win else []
+    objs = [f"{o.name} ({o.type})" for o in list(scene.objects)[:40]]
+    active = bpy.context.view_layer.objects.active
+    lines = [
+        f"Blender {bpy.app.version_string}",
+        f"Workspace sekarang: {win.workspace.name if win else '-'}",
+        "Semua workspace: " + ", ".join(w.name for w in bpy.data.workspaces),
+        "Editor di layar: " + ", ".join(a.type for a in win.screen.areas) if win else "",
+        f"Tab Properties sekarang: {props[0].spaces.active.context if props else '(tidak ada Properties editor)'}",
+        f"Engine: {scene.render.engine}",
+        f"Resolusi: {scene.render.resolution_x}x{scene.render.resolution_y} @ {scene.render.resolution_percentage}%",
+        f"Frame: {scene.frame_current} (range {scene.frame_start}-{scene.frame_end})",
+        f"Objek aktif: {active.name if active else '-'}",
+        "Objek: " + (", ".join(objs) or "-"),
+        f"Render jalan: {'ya' if bpy.app.is_job_running('RENDER') else 'tidak'}",
+    ]
+    return _ok("\n".join(l for l in lines if l), noshot=True)
+
+
 def cmd_workspace(args):
     name = str(args.get("name", "")).strip()
     names = [w.name for w in bpy.data.workspaces]
@@ -279,6 +302,7 @@ def cmd_quit(args):
 COMMANDS = {
     "ping": cmd_ping,
     "info": cmd_info,
+    "context": cmd_context,
     "workspace": cmd_workspace,
     "tab": cmd_tab,
     "render": cmd_render,
