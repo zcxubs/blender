@@ -95,6 +95,19 @@ def _match_workspace(name):
     return None
 
 
+def _force_solid_shading():
+    """Tanpa GPU, viewport Material Preview/Rendered sangat lambat dan bikin UI macet: paksa Solid."""
+    try:
+        for screen in bpy.data.screens:
+            for area in screen.areas:
+                if area.type == "VIEW_3D":
+                    for space in area.spaces:
+                        if space.type == "VIEW_3D":
+                            space.shading.type = "SOLID"
+    except Exception:
+        traceback.print_exc()
+
+
 def _ok(message="", **extra):
     out = {"ok": True, "message": message}
     out.update(extra)
@@ -265,6 +278,7 @@ def cmd_open(args):
     if not path.lower().endswith(".blend") or not os.path.isfile(path):
         return _err("File .blend nggak ketemu.")
     bpy.ops.wm.open_mainfile(filepath=path)
+    _force_solid_shading()
     return _ok(f"Dibuka: {path}")
 
 
@@ -508,6 +522,7 @@ def register():
         bpy.context.preferences.view.show_splash = False  # jangan munculin splash lagi
     except Exception:
         pass
+    _force_solid_shading()
     bpy.app.handlers.render_complete.append(_on_render_complete)
     bpy.app.handlers.render_cancel.append(_on_render_cancel)
     bpy.app.timers.register(_poll, first_interval=1.0, persistent=True)

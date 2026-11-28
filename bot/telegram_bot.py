@@ -14,6 +14,7 @@ Hanya pakai stdlib Python. Konfigurasi lewat environment variable:
 """
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -51,6 +52,8 @@ ALLOW_PY = os.environ.get("ALLOW_PY", "1") != "0"
 SNIPPET_DIR = REPO_ROOT / "snippets"
 SNIPPET_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
+SETTLE_INTERVAL = float(os.environ.get("SHOT_SETTLE_INTERVAL") or 1.0)  # jeda antar jepretan saat nunggu layar stabil
+SETTLE_MAX = float(os.environ.get("SHOT_SETTLE_MAX") or 25)             # batas tunggu (detik)
 UPLOAD_DIR = Path(os.environ.get("BL_UPLOAD_DIR", "/tmp/bl_uploads"))
 TG_FILE_LIMIT = 20 * 1024 * 1024  # batas download Bot API Telegram
 ZIP_MAX_FILES = 2000
@@ -79,6 +82,7 @@ AI_SYSTEM_PROMPT = """You write short Python (bpy) scripts for Blender 4.0.x, wh
 The script is run with exec() on Blender's main thread. These names already exist: bpy, win (the main Window), screen (= win.screen), open_workspace(name), open_properties_tab(name). Only import bpy, math, mathutils or random if needed.
 Rules:
 - The user writes Indonesian. "tab X", "buka tab X", "pindah ke X" normally means the WORKSPACE tabs along the TOP of the window (Layout, Modeling, Sculpting, UV Editing, Texture Paint, Shading, Animation, Rendering, Compositing, Geometry Nodes, Scripting), NOT only the Properties editor on the right. Whenever the name matches a workspace (render -> Rendering, shading -> Shading, ...) call open_workspace("Rendering") etc. (fuzzy, case-insensitive). If a Properties tab with that name also exists (render, output, view_layer, scene, world, object, modifiers, material, ...), ALSO call open_properties_tab("render") so both are shown. Prefer these two helpers over hand-written code for navigation.
+- There is NO GPU: Material Preview / Rendered viewport shading (e.g. the Shading workspace) is extremely slow and freezes Blender. Do not switch to the Shading workspace or change viewport shading unless the user explicitly asks. For HDRI / world environment requests, just call open_properties_tab("world") in the current workspace (World tab -> Surface -> Color -> Environment Texture).
 - Reply with ONLY code blocks and nothing else: one ```python block (short Indonesian comments inside) and optionally one ```ui block. Omit the python block if no Python is needed.
 - You are given a screenshot of the Blender screen (1600x900) and the state. LOOK at the screenshot first: splash screens, Quick Setup dialogs, popups or menus may be covering the UI, and Python CANNOT close those.
 - The ui block lists physical keyboard/mouse actions on the screen, one per line, max 10: `key <combo>` (xdotool names, e.g. key Escape, key Return, key ctrl+z), `click <x> <y>` (pixel position in the 1600x900 screenshot), `wait <seconds>` (max 5). Use it to close the splash/popups (key Escape, or click the dialog's button) or to press things Python cannot reach. Pick click coordinates from the screenshot, never guess. Python runs first, then the ui actions.
@@ -247,6 +251,24 @@ def take_screenshot(ext="png"):
     return out
 
 
+def stable_screenshot(ext="png"):
+    """Jepret setelah layar berhenti berubah. Blender tanpa GPU lambat redraw, jadi jepretan
+    langsung sering masih menampilkan keadaan sebelumnya. Berhenti kalau dua jepretan berurutan identik."""
+    deadline = time.time() + SETTLE_MAX
+    prev = take_screenshot(ext)
+    prev_hash = hashlib.md5(prev.read_bytes()).hexdigest()
+    while time.time() < deadline:
+        time.sleep(SETTLE_INTERVAL)
+        cur = take_screenshot(ext)
+        cur_hash = hashlib.md5(cur.read_bytes()).hexdigest()
+        prev.unlink(missing_ok=True)
+        prev = cur
+        if cur_hash == prev_hash:
+            break
+        prev_hash = cur_hash
+    return prev
+
+
 def xdo(*args):
     """Kirim input keyboard/mouse ke layar virtual (xdotool)."""
     env = dict(os.environ, DISPLAY=DISPLAY)
@@ -266,7 +288,8 @@ def dismiss_splash():
 def shot(chat, full=False, delay=0.8):
     time.sleep(delay)  # kasih waktu Blender redraw
     try:
-        path = take_screenshot()
+        blender("ping", timeout=30)  # balasan ping = Blender sudah lepas dari kerjaan berat
+        path = stable_screenshot()
     except subprocess.CalledProcessError as exc:
         err = (exc.stderr or b"").decode(errors="replace").strip()[-600:]
         send(chat, f"Screenshot gagal (kode {exc.returncode}): {err or 'tanpa pesan'}\nCoba /log")
@@ -404,7 +427,7 @@ def ask_ai(request, models=None):
     parts = ["STATE BLENDER SEKARANG:\n" + (ctx.get("message") if ctx.get("ok") else "(tidak tersedia)")]
     image = None
     try:
-        shot_path = take_screenshot("jpg")
+        shot_path = stable_screenshot("jpg")
         image = base64.b64encode(shot_path.read_bytes()).decode()
         shot_path.unlink()
         parts.append("(Terlampir screenshot layar Blender saat ini, 1600x900 piksel.)")
