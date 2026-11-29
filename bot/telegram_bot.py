@@ -59,6 +59,8 @@ SNIPPET_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 SETTLE_INTERVAL = float(os.environ.get("SHOT_SETTLE_INTERVAL") or 1.0)  # jeda antar jepretan saat nunggu layar stabil
 SETTLE_MAX = float(os.environ.get("SHOT_SETTLE_MAX") or 25)             # batas tunggu (detik)
+REMOTE_INFO = Path(os.environ.get("RUSTDESK_INFO", "/tmp/rustdesk_info.json"))
+REMOTE_LOG = Path(os.environ.get("RUSTDESK_LOG", "/tmp/rustdesk.log"))
 UPLOAD_DIR = Path(os.environ.get("BL_UPLOAD_DIR", "/tmp/bl_uploads"))
 TG_FILE_LIMIT = 20 * 1024 * 1024  # batas download Bot API Telegram
 ZIP_MAX_FILES = 2000
@@ -131,6 +133,7 @@ HELP = """Kode perintah Blender bot:
 /samples <n> - jumlah samples
 /res <lebar> <tinggi> [persen]
 /frame <n> - pindah ke frame n
+/remote - kirim ulang ID + password RustDesk buat remote desktop (/remote log = log-nya)
 /key <tombol> - tekan tombol di layar Blender (Escape, Return, ctrl+z, ...)
 /click <x> <y> - klik di posisi layar (1600x900), mis. buat nutup popup
 /open <path.blend> - buka file .blend dari repo
@@ -159,6 +162,7 @@ BOT_COMMANDS = [
     ("samples", "Atur samples"),
     ("res", "Atur resolusi"),
     ("frame", "Pindah frame"),
+    ("remote", "ID + password RustDesk"),
     ("key", "Tekan tombol (mis. Escape)"),
     ("click", "Klik posisi layar"),
     ("open", "Buka file .blend"),
@@ -276,6 +280,59 @@ def stable_screenshot(ext="png"):
             break
         prev_hash = cur_hash
     return prev
+
+
+def remote_active():
+    """True kalau ada sesi RustDesk yang lagi tersambung (RustDesk membuka proses `--cm` saat ada koneksi masuk)."""
+    try:
+        return subprocess.run(["pgrep", "-f", "rustdesk.* --cm"], capture_output=True, timeout=5).returncode == 0
+    except Exception:
+        return False
+
+
+def _remote_info():
+    try:
+        return json.loads(REMOTE_INFO.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def remote_text():
+    info = _remote_info()
+    if info is None:
+        return "RustDesk belum siap (masih start, atau dimatikan lewat input rustdesk=false). Coba lagi sebentar."
+    if not info.get("ok"):
+        return "❌ RustDesk gagal: " + str(info.get("error", "?")) + "\nKirim /remote log buat lihat lognya."
+    rid = re.sub(r"\D", "", str(info.get("id", "")))
+    grouped = " ".join(rid[i:i + 3] for i in range(0, len(rid), 3))
+    return (
+        "🖥️ RustDesk siap\n"
+        f"ID: {grouped}\n"
+        f"Password: {info.get('password', '?')}\n\n"
+        "Buka aplikasi RustDesk, masukin ID, lalu password. Selama sesi remote tersambung, bot nggak auto-stop. "
+        "/stop buat matiin semuanya."
+    )
+
+
+def remote_log_text(n=40):
+    """Ekor log RustDesk dengan ID dan password disensor."""
+    text = tail(REMOTE_LOG, n)
+    info = _remote_info() or {}
+    for key in ("id", "password"):
+        val = str(info.get(key) or "")
+        if val:
+            text = text.replace(val, "***")
+    return text
+
+
+def announce_remote():
+    """Kirim ID + password begitu script RustDesk selesai menulis infonya."""
+    end = time.time() + 150
+    while time.time() < end and not stop.is_set():
+        if REMOTE_INFO.exists():
+            send(OWNER, remote_text())
+            return
+        time.sleep(2)
 
 
 def xdo(*args):
@@ -803,6 +860,11 @@ def handle(chat, text):
         shot(chat, delay=0.3)
     elif cmd == "ssf":
         shot(chat, full=True, delay=0.3)
+    elif cmd == "remote":
+        if args and args[0].lower() == "log":
+            send(chat, remote_log_text())
+        else:
+            send(chat, remote_text())
     elif cmd == "key":
         combo = args[0] if args else ""
         if not re.fullmatch(r"[A-Za-z0-9_+]{1,40}", combo):
@@ -1030,11 +1092,14 @@ def main():
             log(f"setMyCommands gagal: {type(exc).__name__}")
         send(OWNER, f"✅ Blender siap. Auto-stop kalau idle {IDLE_MIN:g} menit.\nKetik /help untuk daftar kode.")
         threading.Thread(target=watch_render, daemon=True).start()
+        threading.Thread(target=announce_remote, daemon=True).start()
     else:
         log("setup mode: TELEGRAM_CHAT_ID kosong")
 
     last_poll_err = 0
     while not stop.is_set():
+        if OWNER and remote_active():
+            state["last"] = time.time()  # lagi diremote lewat RustDesk = bukan idle
         idle = time.time() - state["last"]
         if OWNER and not state["rendering"] and idle > IDLE_MIN * 60:
             send(OWNER, f"💤 Idle {IDLE_MIN:g} menit, mematikan Blender dan bot. Jalankan workflow lagi untuk nyalakan.")

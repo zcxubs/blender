@@ -88,6 +88,24 @@ with bpy.context.temp_override(window=win, screen=win.screen):
     bpy.ops.render.render("INVOKE_DEFAULT")
 ```
 
+## Remote desktop lewat RustDesk
+
+Selain lewat kode Telegram, Blender-nya bisa diremote langsung (klik, geser viewport, ketik) dari aplikasi RustDesk.
+
+1. Pasang aplikasi **RustDesk** di HP/PC lu (rustdesk.com, ada Android, iOS, Windows, macOS, Linux).
+2. **Run workflow** seperti biasa (input `rustdesk` dibiarkan `true`).
+3. Beberapa saat setelah "Blender siap", bot mengirim pesan **RustDesk siap** berisi **ID** dan **Password** acak.
+4. Di aplikasi RustDesk: masukkan ID, lalu password. Layar yang muncul adalah layar Blender yang sama dengan `/ss`.
+
+- `/remote` mengirim ulang ID dan password. `/remote log` menampilkan log RustDesk (ID/password disensor) kalau gagal.
+- Selama sesi remote tersambung, bot **nggak auto-stop**. Setelah selesai, tutup sesinya, atau kirim `/stop`
+  biar menit Actions nggak terbuang.
+- Password dibuat baru tiap run dan disensor di log Actions. Siapa pun yang tahu ID + password bisa mengontrol runner,
+  jadi jangan bagikan pesan itu.
+- Kalau RustDesk gagal nyala, Blender dan bot Telegram tetap jalan seperti biasa.
+- Tanpa GPU, geser viewport tetap berat. Mode Solid sudah dipaksa supaya lebih ringan.
+- Mau mematikan: Run workflow dengan input `rustdesk` = false. Versi RustDesk bisa diatur lewat `rustdesk_version`.
+
 ## Upload model dari Telegram
 
 Kirim file model ke chat sebagai **file/dokumen** (di Telegram pilih Attach → File, bukan Gallery). Bot otomatis
