@@ -121,7 +121,8 @@ Batas dari Telegram: file maksimal **20 MB**. Untuk file lebih besar ada dua car
 - Hanya `https`. Link yang menunjuk ke alamat internal (localhost, jaringan privat) ditolak.
 
 **Lewat repo:** commit file ke repo (upload lewat web GitHub maksimal 25 MB per file), jalankan ulang workflow,
-lalu `/import path/di/repo.fbx`.
+lalu `/import path/di/repo.fbx`. File `.zip` di repo juga bisa (`/import nama.zip`), termasuk zip di dalam zip
+seperti download Sketchfab (`source/model.zip`); bot membuka sampai 2 lapis.
 Kalau model di dalam zip punya tekstur, taruh satu zip supaya teksturnya ikut terbaca.
 Pesan `Ukuran terbesar ~N unit` membantu kalau modelnya kegedean atau kekecilan (beda satuan antar software).
 

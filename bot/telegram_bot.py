@@ -135,7 +135,7 @@ HELP = """Kode perintah Blender bot:
 /click <x> <y> - klik di posisi layar (1600x900), mis. buat nutup popup
 /open <path.blend> - buka file .blend dari repo
 /import <link> - download & import model dari link MediaFire / Google Drive / Dropbox / link langsung (file .zip juga bisa, maks 500 MB)
-/import <path> - import model dari repo (obj, fbx, glb, gltf, stl, ply, dae, abc, usd, blend)
+/import <path> - import model dari repo (obj, fbx, glb, gltf, stl, ply, dae, abc, usd, blend, atau .zip berisi model)
 Kirim FILE model langsung ke chat (.obj .fbx .glb .gltf .stl .ply .dae .abc .usd/.usdz .blend, atau .zip berisi model, maks 20 MB): bot otomatis pilih importer sesuai ekstensinya
 /info - info scene Blender
 /log [n] - n baris terakhir log Blender
@@ -495,11 +495,10 @@ def download_file(file_id, dest):
             out.write(chunk)
 
 
-def unpack_zip(zpath, dest):
-    """Ekstrak zip dengan aman (anti zip-slip, symlink, zip bomb). Return daftar file model, terbaik duluan."""
+def _extract_zip(zpath, dest, budget):
+    """Ekstrak satu zip dengan aman (anti zip-slip, symlink, zip bomb). budget = [sisa byte], dipakai bersama."""
     dest.mkdir(parents=True, exist_ok=True)
     root = dest.resolve()
-    total = 0
     with zipfile.ZipFile(zpath) as z:
         infos = z.infolist()
         if len(infos) > ZIP_MAX_FILES:
@@ -523,15 +522,42 @@ def unpack_zip(zpath, dest):
                     chunk = src.read(65536)
                     if not chunk:
                         break
-                    total += len(chunk)
-                    if total > ZIP_MAX_BYTES:
+                    budget[0] -= len(chunk)
+                    if budget[0] < 0:
                         raise RuntimeError("Isi zip kegedean.")
                     out.write(chunk)
+    return root
+
+
+def _models_in(root):
     models = [
         p for p in root.rglob("*")
         if p.is_file() and p.suffix.lower() in MODEL_EXTS and "__MACOSX" not in p.parts and not p.name.startswith(".")
     ]
     models.sort(key=lambda p: (MODEL_EXTS.index(p.suffix.lower()), len(p.relative_to(root).parts), str(p)))
+    return models
+
+
+def unpack_zip(zpath, dest):
+    """Ekstrak zip (termasuk zip di dalam zip, mis. download Sketchfab: source/model.zip).
+    Return daftar file model, terbaik duluan. Total isi semua lapisan dibatasi ZIP_MAX_BYTES."""
+    budget = [ZIP_MAX_BYTES]
+    root = _extract_zip(zpath, dest, budget)
+    models = _models_in(root)
+    seen = set()
+    for _ in range(2):  # maksimal 2 lapis zip bersarang
+        if models:
+            break
+        nested = [p for p in sorted(root.rglob("*.zip")) if p not in seen and "__MACOSX" not in p.parts][:5]
+        if not nested:
+            break
+        for p in nested:
+            seen.add(p)
+            try:
+                _extract_zip(p, p.with_name(p.stem + "_isi"), budget)
+            except zipfile.BadZipFile:
+                continue
+        models = _models_in(root)
     return models
 
 
@@ -739,7 +765,7 @@ def resolve_model(arg):
         p.relative_to(REPO_ROOT)
     except ValueError:
         return None
-    if p.suffix.lower() not in MODEL_EXTS or not p.is_file():
+    if p.suffix.lower() not in MODEL_EXTS + [".zip"] or not p.is_file():
         return None
     return p
 
@@ -923,6 +949,10 @@ def handle(chat, text):
         path = resolve_model(" ".join(args)) if args else None
         if path is None:
             send(chat, "Pakai: /import <link MediaFire/Drive/Dropbox> atau /import <path/model/di/repo>\nFormat: " + " ".join(MODEL_EXTS) + " atau .zip (khusus link)")
+        elif path.suffix.lower() == ".zip":
+            dest_dir = UPLOAD_DIR / f"{int(time.time())}_{uuid.uuid4().hex[:6]}"
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            import_downloaded(chat, path, dest_dir)  # zip di repo dibaca langsung, isinya diekstrak ke folder sementara
         else:
             import_into_blender(chat, path)
     elif cmd == "info":
