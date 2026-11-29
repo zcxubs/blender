@@ -15,10 +15,13 @@ Hanya pakai stdlib Python. Konfigurasi lewat environment variable:
 
 import base64
 import hashlib
+import html as html_lib
+import ipaddress
 import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -27,7 +30,9 @@ import urllib.error
 import urllib.request
 import uuid
 import zipfile
+from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import parse_qsl, unquote, urlencode, urlparse
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 OWNER = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
@@ -58,6 +63,9 @@ UPLOAD_DIR = Path(os.environ.get("BL_UPLOAD_DIR", "/tmp/bl_uploads"))
 TG_FILE_LIMIT = 20 * 1024 * 1024  # batas download Bot API Telegram
 ZIP_MAX_FILES = 2000
 ZIP_MAX_BYTES = 500 * 1024 * 1024
+URL_MAX_BYTES = 500 * 1024 * 1024
+URL_ALLOW_PRIVATE = os.environ.get("URL_ALLOW_PRIVATE") == "1"  # KHUSUS TES: izinkan http dan alamat lokal
+UA = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"
 # Urutan pilihan kalau di dalam zip ada beberapa file model.
 MODEL_EXTS = [".fbx", ".obj", ".glb", ".gltf", ".usd", ".usdz", ".usda", ".usdc", ".dae", ".abc", ".stl", ".ply", ".blend"]
 
@@ -126,6 +134,7 @@ HELP = """Kode perintah Blender bot:
 /key <tombol> - tekan tombol di layar Blender (Escape, Return, ctrl+z, ...)
 /click <x> <y> - klik di posisi layar (1600x900), mis. buat nutup popup
 /open <path.blend> - buka file .blend dari repo
+/import <link> - download & import model dari link MediaFire / Google Drive / Dropbox / link langsung (file .zip juga bisa, maks 500 MB)
 /import <path> - import model dari repo (obj, fbx, glb, gltf, stl, ply, dae, abc, usd, blend)
 Kirim FILE model langsung ke chat (.obj .fbx .glb .gltf .stl .ply .dae .abc .usd/.usdz .blend, atau .zip berisi model, maks 20 MB): bot otomatis pilih importer sesuai ekstensinya
 /info - info scene Blender
@@ -153,7 +162,7 @@ BOT_COMMANDS = [
     ("key", "Tekan tombol (mis. Escape)"),
     ("click", "Klik posisi layar"),
     ("open", "Buka file .blend"),
-    ("import", "Import model dari repo"),
+    ("import", "Import model dari link atau repo"),
     ("info", "Info scene"),
     ("log", "Log Blender"),
     ("ping", "Cek bot"),
@@ -526,6 +535,174 @@ def unpack_zip(zpath, dest):
     return models
 
 
+def check_public_url(url):
+    """Tolak link non-https dan link yang menunjuk ke alamat internal (layanan lokal, metadata cloud)."""
+    u = urlparse(url)
+    host = u.hostname
+    if not host or u.scheme not in ("https", "http"):
+        raise RuntimeError("Link nggak valid.")
+    if URL_ALLOW_PRIVATE:
+        return
+    if u.scheme != "https":
+        raise RuntimeError("Link harus https.")
+    try:
+        infos = socket.getaddrinfo(host, u.port or 443, proto=socket.IPPROTO_TCP)
+    except socket.gaierror:
+        raise RuntimeError("Alamat link nggak ketemu.")
+    for info in infos:
+        if not ipaddress.ip_address(info[4][0].split("%")[0]).is_global:
+            raise RuntimeError("Link ke alamat internal nggak diizinkan.")
+
+
+class _SafeRedirect(urllib.request.HTTPRedirectHandler):
+    """Setiap pindah alamat (redirect) dicek lagi, jadi nggak bisa dibelokkan ke alamat internal."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        check_public_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _safe_open(url, timeout=60):
+    check_public_url(url)
+    opener = urllib.request.build_opener(_SafeRedirect)
+    return opener.open(urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "*/*"}), timeout=timeout)
+
+
+def is_mediafire(url):
+    host = urlparse(url).hostname or ""
+    return host == "mediafire.com" or host.endswith(".mediafire.com")
+
+
+class _DownloadButtonParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.attrs = None
+
+    def handle_starttag(self, tag, attrs):
+        d = dict(attrs)
+        if self.attrs is None and d.get("id") == "downloadButton":
+            self.attrs = d
+
+
+def mediafire_link_from_html(page):
+    """Cari link download asli di halaman file MediaFire.
+
+    Bentuk halaman: href langsung di #downloadButton (lama), atau base64 di atribut
+    data-scrambled-url (baru). Cadangan terakhir: cari URL download*.mediafire.com di teks halaman.
+    Hanya link di domain mediafire.com yang diterima.
+    """
+    parser = _DownloadButtonParser()
+    parser.feed(page)
+    cands = []
+    if parser.attrs:
+        scrambled = (parser.attrs.get("data-scrambled-url") or "").strip()
+        if scrambled:
+            try:
+                cands.append(base64.b64decode(scrambled + "=" * (-len(scrambled) % 4)).decode("utf-8", "replace"))
+            except Exception:
+                pass
+        cands.append(parser.attrs.get("href") or "")
+    m = re.search(r"https?://download[0-9a-z-]*\.mediafire\.com/[^\s\"'<>]+", page)
+    if m:
+        cands.append(m.group(0))
+    for c in cands:
+        c = html_lib.unescape(c.strip())
+        if c.startswith(("http://", "https://")) and is_mediafire(c):
+            return "https://" + c.split("://", 1)[1]
+    raise RuntimeError("Nggak nemu link download di halaman MediaFire (file dihapus, pakai password, atau MediaFire ganti tampilan).")
+
+
+def mediafire_direct(url):
+    """Ubah link halaman MediaFire (mediafire.com/file/...) jadi link download langsung."""
+    if (urlparse(url).hostname or "").startswith("download"):
+        return url  # sudah link download langsung
+    if "/folder/" in url:
+        raise RuntimeError("Link folder MediaFire nggak didukung, kirim link file-nya.")
+    with _safe_open(url) as resp:
+        page = resp.read(3_000_000).decode("utf-8", "replace")
+    return mediafire_link_from_html(page)
+
+
+def normalize_link(url):
+    """Google Drive / Dropbox: ubah link bagikan jadi link download langsung."""
+    m = re.search(r"drive\.google\.com/(?:file/d/|open\?id=|uc\?(?:export=\w+&)?id=)([\w-]+)", url)
+    if m:
+        return f"https://drive.google.com/uc?export=download&id={m.group(1)}"
+    u = urlparse(url)
+    if u.hostname and (u.hostname == "dropbox.com" or u.hostname.endswith(".dropbox.com")):
+        q = [(k, v) for k, v in parse_qsl(u.query) if k != "dl"] + [("dl", "1")]
+        return u._replace(query=urlencode(q)).geturl()
+    return url
+
+
+def filename_from_headers(headers, url):
+    cd = headers.get("Content-Disposition") or ""
+    m = re.search(r"filename\*=(?:UTF-8'')?([^;]+)", cd, re.I)
+    if m:
+        return unquote(m.group(1).strip().strip('"'))
+    m = re.search(r'filename="?([^";]+)"?', cd, re.I)
+    if m:
+        return m.group(1).strip()
+    return unquote(Path(urlparse(url).path).name)
+
+
+def download_url(url, dest_dir):
+    """Unduh model dari link (MediaFire, Drive, Dropbox, atau link langsung). Return path file."""
+    url = normalize_link(url)
+    if is_mediafire(url):
+        url = mediafire_direct(url)
+    with _safe_open(url) as resp:
+        ctype = (resp.headers.get("Content-Type") or "").lower()
+        name = safe_name(filename_from_headers(resp.headers, resp.geturl()))
+        if ctype.startswith("text/html"):
+            raise RuntimeError("Itu halaman web, bukan file langsung (mungkin perlu login atau link-nya salah).")
+        ext = Path(name).suffix.lower()
+        if ext != ".zip" and ext not in MODEL_EXTS:
+            raise RuntimeError(f"Format '{ext or name}' nggak didukung. Bisa: " + " ".join(MODEL_EXTS) + " atau .zip")
+        target = dest_dir / name
+        total = 0
+        with open(target, "wb") as out:
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > URL_MAX_BYTES:
+                    raise RuntimeError("File lebih dari 500 MB.")
+                out.write(chunk)
+    return target
+
+
+def import_downloaded(chat, target, dest_dir):
+    """File sudah ada di disk: kalau zip diekstrak aman dulu, lalu import sesuai ekstensi."""
+    if target.suffix.lower() == ".zip":
+        try:
+            models = unpack_zip(target, dest_dir / "isi")
+        except (RuntimeError, zipfile.BadZipFile) as exc:
+            send(chat, f"❌ Zip bermasalah: {exc}")
+            return
+        if not models:
+            send(chat, "Di dalam zip nggak ada file model yang didukung (" + " ".join(MODEL_EXTS) + ").")
+            return
+        root = (dest_dir / "isi").resolve()
+        send(chat, f"📦 Zip: {len(models)} file model, dipakai {models[0].relative_to(root)}")
+        target = models[0]
+    import_into_blender(chat, target)
+
+
+def handle_link(chat, url):
+    dest_dir = UPLOAD_DIR / f"{int(time.time())}_{uuid.uuid4().hex[:6]}"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    send(chat, "⬇️ Mengunduh dari link...")
+    try:
+        target = download_url(url, dest_dir)
+    except (RuntimeError, urllib.error.URLError, OSError, ValueError) as exc:
+        send(chat, f"❌ Gagal unduh: {exc}")
+        return
+    send(chat, f"✅ Terunduh: {target.name} ({target.stat().st_size / 1048576:.1f} MB)")
+    import_downloaded(chat, target, dest_dir)
+
+
 def import_into_blender(chat, path):
     return bl(chat, "import_model", shot_delay=2.5, timeout=180, path=str(path))
 
@@ -552,20 +729,7 @@ def handle_document(chat, doc):
     except Exception as exc:
         send(chat, f"❌ Gagal unduh: {exc}")
         return
-    if ext == ".zip":
-        try:
-            models = unpack_zip(target, dest_dir / "isi")
-        except (RuntimeError, zipfile.BadZipFile) as exc:
-            send(chat, f"❌ Zip bermasalah: {exc}")
-            return
-        if not models:
-            send(chat, "Di dalam zip nggak ada file model yang didukung (" + " ".join(MODEL_EXTS) + ").")
-            return
-        root = dest_dir / "isi"
-        note = f"📦 Zip: {len(models)} file model, dipakai {models[0].relative_to(root.resolve())}"
-        send(chat, note)
-        target = models[0]
-    import_into_blender(chat, target)
+    import_downloaded(chat, target, dest_dir)
 
 
 def resolve_model(arg):
@@ -753,9 +917,12 @@ def handle(chat, text):
     elif cmd == "snippets":
         send(chat, "Snippet: " + (", ".join(list_snippets()) or "(belum ada)"))
     elif cmd == "import":
+        if args and args[0].lower().startswith(("http://", "https://")):
+            handle_link(chat, args[0])
+            return
         path = resolve_model(" ".join(args)) if args else None
         if path is None:
-            send(chat, "Pakai: /import <path/relatif/model> (harus ada di repo, format: " + " ".join(MODEL_EXTS) + ")")
+            send(chat, "Pakai: /import <link MediaFire/Drive/Dropbox> atau /import <path/model/di/repo>\nFormat: " + " ".join(MODEL_EXTS) + " atau .zip (khusus link)")
         else:
             import_into_blender(chat, path)
     elif cmd == "info":

@@ -104,7 +104,24 @@ pilih importer Blender sesuai ekstensinya, lalu zoom ke objek barunya dan kirim 
 | `.blend` | dibuka sebagai scene (menggantikan scene sekarang) |
 | `.zip` | diekstrak, lalu model di dalamnya diimport (prioritas: fbx, obj, glb, ...) |
 
-Batas dari Telegram: file maksimal **20 MB**. Untuk file lebih besar, commit ke repo lalu pakai `/import path/di/repo.fbx`.
+Batas dari Telegram: file maksimal **20 MB**. Untuk file lebih besar ada dua cara.
+
+**Lewat link (disarankan, sampai 500 MB):** upload file ke MediaFire / Google Drive / Dropbox, lalu kirim ke bot:
+
+```
+/import https://www.mediafire.com/file/xxxxx/model.zip/file
+```
+
+- **MediaFire**: bot membuka halaman filenya, mencari link download asli, lalu mengunduhnya. Link folder nggak didukung.
+- **Google Drive**: set akses "Siapa saja yang memiliki link", lalu tempel link bagikannya. File yang sangat besar kadang
+  minta konfirmasi antivirus dan gagal diunduh otomatis.
+- **Dropbox**: tempel link bagikan biasa (otomatis dijadikan link download).
+- **Link langsung** (`https://.../model.fbx`) juga bisa.
+- File boleh `.zip` berisi model dan tekstur, formatnya sama seperti upload biasa.
+- Hanya `https`. Link yang menunjuk ke alamat internal (localhost, jaringan privat) ditolak.
+
+**Lewat repo:** commit file ke repo (upload lewat web GitHub maksimal 25 MB per file), jalankan ulang workflow,
+lalu `/import path/di/repo.fbx`.
 Kalau model di dalam zip punya tekstur, taruh satu zip supaya teksturnya ikut terbaca.
 Pesan `Ukuran terbesar ~N unit` membantu kalau modelnya kegedean atau kekecilan (beda satuan antar software).
 
