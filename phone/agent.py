@@ -32,6 +32,33 @@ PRESETS = {
 
 
 # ---------------------------------------------------------------- konfigurasi
+def setup_interactive(cfg, path):
+    """Pertama kali jalan: tanya satu per satu, simpan ke ~/.render_agent.json."""
+    print("\n== Setup pertama kali ==")
+    if not cfg.get("GH_TOKEN"):
+        cfg["GH_TOKEN"] = input("1) Tempel token GitHub (github_pat_...): ").strip()
+    if not cfg.get("BOT_TOKEN"):
+        cfg["BOT_TOKEN"] = input("2) Tempel token bot Telegram dari BotFather: ").strip()
+    cfg.setdefault("GH_REPO", "zcxubs/blender")
+    if not cfg.get("OWNER_ID"):
+        print("3) Buka bot kamu di Telegram, lalu kirim pesan apa saja (misal: halo). Menunggu...")
+        tg = Telegram(cfg["BOT_TOKEN"])
+        while not cfg.get("OWNER_ID"):
+            try:
+                for upd in tg.call("getUpdates", timeout=20)["result"]:
+                    msg = upd.get("message")
+                    if msg:
+                        cfg["OWNER_ID"] = msg["from"]["id"]
+                        tg.call("getUpdates", offset=upd["update_id"] + 1)
+                        tg.send(cfg["OWNER_ID"], "ID kamu tersimpan. Agent siap.")
+                        break
+            except urllib.error.HTTPError as exc:
+                raise SystemExit("Token bot ditolak Telegram (HTTP %d). Cek lagi tokennya." % exc.code)
+    path.write_text(json.dumps(cfg))
+    os.chmod(path, 0o600)
+    print("Tersimpan di %s\n" % path)
+
+
 def load_config():
     cfg = {}
     path = Path.home() / ".render_agent.json"
@@ -40,11 +67,10 @@ def load_config():
     for key in ("BOT_TOKEN", "OWNER_ID", "GH_TOKEN", "GH_REPO", "BRIDGE_DIR", "BRANCH"):
         if os.environ.get(key):
             cfg[key] = os.environ[key]
+    if not all(cfg.get(k) for k in ("BOT_TOKEN", "OWNER_ID", "GH_TOKEN", "GH_REPO")):
+        setup_interactive(cfg, path)
     cfg.setdefault("BRIDGE_DIR", str(Path.home() / "bridge"))
     cfg.setdefault("BRANCH", "main")
-    missing = [k for k in ("BOT_TOKEN", "OWNER_ID", "GH_TOKEN", "GH_REPO") if not cfg.get(k)]
-    if missing:
-        raise SystemExit("Konfigurasi kurang: " + ", ".join(missing))
     cfg["OWNER_ID"] = int(cfg["OWNER_ID"])
     return cfg
 

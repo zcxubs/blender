@@ -25,27 +25,24 @@ untuk tahu ID kamu (atau pakai `TELEGRAM_CHAT_ID` yang sama dengan bot GUI).
 GitHub -> Settings -> Developer settings -> Fine-grained tokens -> repo `zcxubs/blender` saja,
 permission **Contents: Read and write** dan **Actions: Read and write**. Token ini hanya disimpan di HP.
 
-### 4. Termux
+### 4. Termux (satu perintah)
 ```
-pkg update && pkg install python git
-git clone https://github.com/zcxubs/blender.git   # repo private: pakai token sebagai password
-mkdir -p ~/bridge
-cat > ~/.render_agent.json <<'EOF'
-{"BOT_TOKEN":"...","OWNER_ID":123456789,"GH_TOKEN":"github_pat_...","GH_REPO":"zcxubs/blender"}
-EOF
-termux-wake-lock
-python3 blender/phone/agent.py
+pkg update -y && pkg install -y python curl
+mkdir -p ~/app ~/bridge && cd ~/app
+read -s -p "Token GitHub: " T; echo
+curl -fsSL -H "Authorization: Bearer $T" -o agent.py https://raw.githubusercontent.com/zcxubs/blender/main/phone/agent.py
+GH_TOKEN=$T python3 agent.py
 ```
-Atur baterai Termux dan Termux:X11 ke **Tidak dibatasi** supaya Android nggak mematikannya.
-Cukup `agent.py` saja yang perlu disalin kalau nggak mau clone seluruh repo.
+Pertama kali, agent menanyakan satu per satu: token bot Telegram, lalu kamu kirim pesan apa saja ke bot dan ID Telegram
+terdeteksi otomatis. Semua disimpan di `~/.render_agent.json`; selanjutnya cukup `cd ~/app && python3 agent.py`.
+Atur baterai Termux dan Termux:X11 ke **Tidak dibatasi**, dan jalankan `termux-wake-lock` supaya Android nggak mematikannya.
 
 ### 5. Tes folder bersama (penting)
-Di Blender (Mobox), buka Scripting -> Console:
+Di Blender (Mobox), ganti salah satu editor jadi Python Console (menu tipe editor), lalu ketik:
 ```
 open(r"Z:\home\bridge\tes.txt","w").write("halo")
 ```
-Lalu di Termux: `cat ~/bridge/tes.txt`. Kalau muncul "halo", lanjut. Kalau nggak, cari path Termux yang terlihat
-dari Wine, lalu ubah `DEFAULT_DIR` di add-on (atau set env `BRIDGE_DIR`).
+Lalu di Termux: `cat ~/bridge/tes.txt`. Kalau muncul "halo", lanjut. Kalau error, cek isi `os.listdir("Z:\\")` di console; Z: seharusnya berisi `home` dan `usr`.
 
 ### 6. Pasang add-on
 Salin `phone/render_bridge_addon.py` ke HP, di Blender: Edit -> Preferences -> Add-ons -> Install -> pilih file ->
