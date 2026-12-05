@@ -13,8 +13,8 @@ import time
 
 import bpy
 
-# Folder bersama dengan Termux. Di Wine, root Android biasanya terlihat sebagai drive Z:.
-DEFAULT_DIR = r"Z:\data\data\com.termux\files\home\bridge"
+# Folder bersama dengan Termux. Di Mobox, drive Z: = folder files Termux (isinya home dan usr).
+DEFAULT_DIR = r"Z:\home\bridge"
 POLL = 1.0
 
 _last_req = None

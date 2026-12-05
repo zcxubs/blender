@@ -42,7 +42,7 @@ Cukup `agent.py` saja yang perlu disalin kalau nggak mau clone seluruh repo.
 ### 5. Tes folder bersama (penting)
 Di Blender (Mobox), buka Scripting -> Console:
 ```
-open(r"Z:\data\data\com.termux\files\home\bridge\tes.txt","w").write("halo")
+open(r"Z:\home\bridge\tes.txt","w").write("halo")
 ```
 Lalu di Termux: `cat ~/bridge/tes.txt`. Kalau muncul "halo", lanjut. Kalau nggak, cari path Termux yang terlihat
 dari Wine, lalu ubah `DEFAULT_DIR` di add-on (atau set env `BRIDGE_DIR`).
