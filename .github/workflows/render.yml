@@ -1,0 +1,139 @@
+name: Render Headless (dari HP)
+
+# Dipicu oleh agent di HP (Termux) lewat workflow_dispatch setelah file .blend diunggah sebagai asset Release.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag release yang berisi file scene"
+        required: true
+      asset:
+        description: "Nama asset .blend di release itu"
+        required: true
+      mode:
+        description: "still atau animation"
+        default: "still"
+      frames:
+        description: "Still: nomor frame. Animasi: 1-24. Kosong = ikut file .blend"
+        default: ""
+      samples:
+        description: "Timpa samples (kosong = ikut file .blend)"
+        default: ""
+      percent:
+        description: "Timpa persen resolusi (kosong = ikut file .blend)"
+        default: ""
+      engine:
+        description: "keep (ikut file), cycles, atau eevee"
+        default: "keep"
+      blender:
+        description: "Versi Blender: 2.80 atau 4.0.2"
+        default: "2.80"
+      label:
+        description: "Teks caption (mis. nama file)"
+        default: ""
+      cleanup:
+        description: "Hapus release asset setelah selesai (true/false)"
+        default: "false"
+
+concurrency:
+  group: render-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # unduh + (opsional) hapus asset release
+
+jobs:
+  render:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 340
+    env:
+      BOT_TOKEN: ${{ secrets.RENDER_BOT_TOKEN }}
+      CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      GH_TOKEN: ${{ github.token }}
+      BLENDER_VERSION: ${{ inputs.blender }}
+      OUT_DIR: ${{ github.workspace }}/render_out
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Validasi input
+        run: |
+          set -eu
+          case "${{ inputs.mode }}" in still|animation) ;; *) echo "mode salah"; exit 1;; esac
+          case "${{ inputs.engine }}" in keep|cycles|eevee) ;; *) echo "engine salah"; exit 1;; esac
+          case "${{ inputs.blender }}" in 2.80|4.0.2) ;; *) echo "versi Blender hanya 2.80 atau 4.0.2"; exit 1;; esac
+          printf '%s' "${{ inputs.tag }}"     | grep -Eq '^[A-Za-z0-9._-]+$'   || { echo "tag tidak valid"; exit 1; }
+          printf '%s' "${{ inputs.asset }}"   | grep -Eq '^[A-Za-z0-9._-]+\.blend$' || { echo "asset harus .blend"; exit 1; }
+          printf '%s' "${{ inputs.frames }}"  | grep -Eq '^([0-9]+(-[0-9]+)?)?$' || { echo "frames tidak valid"; exit 1; }
+          printf '%s' "${{ inputs.samples }}" | grep -Eq '^[0-9]*$' || { echo "samples tidak valid"; exit 1; }
+          printf '%s' "${{ inputs.percent }}" | grep -Eq '^[0-9]*$' || { echo "percent tidak valid"; exit 1; }
+
+      - name: Notifikasi mulai
+        run: python3 render/notify.py message "Render dimulai di GitHub (${{ inputs.mode }}, Blender ${{ inputs.blender }})..." || true
+
+      - name: Unduh scene dari release
+        run: |
+          mkdir -p scene
+          gh release download "${{ inputs.tag }}" --repo "${{ github.repository }}" --pattern "${{ inputs.asset }}" --dir scene
+          ls -la scene
+
+      - name: Pasang dependensi sistem
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb ffmpeg libgl1 libglu1-mesa libxi6 libxrender1 libxxf86vm1 \
+            libxfixes3 libsm6 libx11-6 libxkbcommon0 libfreetype6 libegl1
+
+      - name: Cache Blender
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: blender-dist
+          key: blender-render-${{ inputs.blender }}
+
+      - name: Unduh Blender
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          mkdir -p blender-dist
+          if [ "$BLENDER_VERSION" = "2.80" ]; then
+            URL=https://download.blender.org/release/Blender2.80/blender-2.80-linux-glibc217-x86_64.tar.bz2
+            curl -fsSL --retry 3 "$URL" | tar -xj -C blender-dist --strip-components=1
+          else
+            URL=https://download.blender.org/release/Blender4.0/blender-4.0.2-linux-x64.tar.xz
+            curl -fsSL --retry 3 "$URL" | tar -xJ -C blender-dist --strip-components=1
+          fi
+          ./blender-dist/blender --version | head -n 1
+
+      - name: Render
+        id: render
+        run: |
+          set -u
+          mkdir -p "$OUT_DIR"
+          # Token tidak diteruskan ke Blender.
+          env -u BOT_TOKEN -u GH_TOKEN -u CHAT_ID \
+            xvfb-run -a ./blender-dist/blender -b "scene/${{ inputs.asset }}" --python-exit-code 1 \
+            --python render/render_job.py -- \
+            --out "$OUT_DIR" --mode "${{ inputs.mode }}" --frames "${{ inputs.frames }}" \
+            --samples "${{ inputs.samples }}" --percent "${{ inputs.percent }}" --engine "${{ inputs.engine }}" \
+            2>&1 | tee render.log | tail -n 5000
+          exit "${PIPESTATUS[0]}"
+
+      - name: Kirim hasil
+        if: always()
+        run: python3 render/post_process.py "$OUT_DIR" --label "${{ inputs.label }}"
+
+      - name: Simpan hasil sebagai artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: render-result
+          path: |
+            render_out
+            render.log
+          retention-days: 3
+          if-no-files-found: ignore
+
+      - name: Hapus asset release
+        if: always() && inputs.cleanup == 'true'
+        run: gh release delete-asset "${{ inputs.tag }}" "${{ inputs.asset }}" --repo "${{ github.repository }}" --yes || true
