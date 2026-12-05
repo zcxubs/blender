@@ -63,7 +63,10 @@ def load_config():
     cfg = {}
     path = Path.home() / ".render_agent.json"
     if path.exists():
-        cfg.update(json.loads(path.read_text()))
+        try:
+            cfg.update(json.loads(path.read_text()))
+        except ValueError:
+            print("File %s rusak, diabaikan dan dibuat ulang." % path)
     for key in ("BOT_TOKEN", "OWNER_ID", "GH_TOKEN", "GH_REPO", "BRIDGE_DIR", "BRANCH"):
         if os.environ.get(key):
             cfg[key] = os.environ[key]
