@@ -116,7 +116,7 @@ glb/fbx di Blender HP.
   Lebih besar: kirim sebagai link (`/convert <url>` atau tempel link saja).
 - **Format**: glb, gltf, fbx, obj, dae, 3ds, ply, stl, x3d/wrl, abc, usd*, atau `.zip` berisi
   model + tekstur. Tidak didukung: `.rar`, `.7z`, zip berpassword.
-- **GTA**: kirim `.zip` berisi `.dff` + `.txd` (diimpor lewat add-on DragonFF).
+- **GTA**: kirim `.zip` berisi `.dff` + `.txd`, atau `.dff` + gambar tekstur `.png`/`.jpg`/`.tga` tanpa `.txd` (diimpor lewat add-on DragonFF; nama gambar harus sama dengan nama tekstur di model, huruf besar/kecil bebas).
 - **Link**: Dropbox dan Google Drive publik didukung; MediaFire cuma coba-coba;
   Sketchfab harus diunduh manual dulu. Link ke alamat internal ditolak.
 - **Hasil**: dikirim ke Telegram; kalau lebih dari ~49 MB dibuat Release `convert-out-<run>`

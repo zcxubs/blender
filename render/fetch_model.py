@@ -36,6 +36,14 @@ class Fail(Exception):
     pass
 
 
+IMG_EXTS = (".png", ".jpg", ".jpeg", ".tga", ".bmp", ".dds")
+MAX_IMG = 300
+
+
+def by_ext_img(by_ext):
+    return [p for e in IMG_EXTS for p in by_ext.get(e, [])]
+
+
 def clean_name(name, limit=80):
     return re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._")[:limit] or "model"
 
@@ -244,9 +252,15 @@ def prepare(in_dir, work_dir):
                         continue
                     shutil.copy2(p, target)
                     kept[kind].append(target.name)
-            if not kept["txd"]:
-                warnings.append("Tidak ada file .txd, model akan polos tanpa tekstur")
-            plan = {"kind": "dff", "ext": ".dff", "dff_dir": "dff", "dff": kept["dff"], "txd": kept["txd"],
+            kept["img"] = []
+            for p in sorted(by_ext_img(by_ext), key=lambda q: q.name.lower())[:MAX_IMG]:
+                target = flat / clean_name(p.name)
+                if not target.exists():
+                    shutil.copy2(p, target)
+                    kept["img"].append(target.name)
+            if not kept["txd"] and not kept["img"]:
+                warnings.append("Tidak ada .txd maupun gambar tekstur, model akan polos tanpa tekstur")
+            plan = {"kind": "dff", "ext": ".dff", "dff_dir": "dff", "dff": kept["dff"], "txd": kept["txd"], "img": kept["img"],
                     "main": os.path.relpath(flat / kept["dff"][0], work), "name": base, "warnings": warnings}
         elif txds:
             raise Fail("hanya ada .txd (tekstur) tanpa .dff. Kirim juga file .dff-nya.")

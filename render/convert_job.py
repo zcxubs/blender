@@ -96,7 +96,35 @@ def import_dff(plan, root):
                 files=[{"name": n} for n in names], txd_pack=True, txd_apply_to_objects=True)
     if "FINISHED" not in result:
         raise RuntimeError("impor DFF gagal (%s)" % ",".join(result))
+    link_loose_images(folder)
     return "DragonFF import_scene.dff"
+
+
+def link_loose_images(folder):
+    """Gambar tekstur lepas (tanpa .txd): cocokkan nama tanpa peduli huruf besar/kecil atau ekstensi."""
+    files = {}
+    for n in os.listdir(folder):
+        if n.lower().endswith((".png", ".jpg", ".jpeg", ".tga", ".bmp", ".dds")):
+            files.setdefault(n.lower(), n)
+            files.setdefault(os.path.splitext(n)[0].lower(), n)
+    fixed = 0
+    for img in bpy.data.images:
+        if img.source != "FILE" or img.packed_file:
+            continue
+        cur = bpy.path.abspath(img.filepath) if img.filepath else ""
+        if cur and os.path.isfile(cur):
+            continue
+        key = os.path.basename((img.filepath or img.name).replace("\\", "/")).lower()
+        hit = files.get(key) or files.get(os.path.splitext(key)[0])
+        if hit:
+            img.filepath = os.path.join(folder, hit)
+            try:
+                img.reload()
+                fixed += 1
+            except Exception:
+                pass
+    if fixed:
+        log("tekstur lepas dicocokkan: %d" % fixed)
 
 
 def pack_everything():
