@@ -104,3 +104,24 @@ sampai pesan **3/3** muncul (1/3 menyimpan, 2/3 upload). Setelah 3/3, semuanya b
 - Blender 2.80 di Wine/Mobox belum tentu bisa HTTPS: toko sertifikat Wine kadang kosong. Add-on memakai bundel `certifi` kalau ada
   dan **tidak mematikan verifikasi sertifikat**. Kalau Tes koneksi gagal karena sertifikat, pakai jalur Termux.
 - Jangan jalankan agent Termux dan bot GitHub bersamaan dengan token bot yang sama.
+
+## Konversi model jadi .blend (glb, fbx, obj, zip, GTA .dff)
+
+Kirim file model atau link ke bot (agent Termux atau bot cloud). GitHub Actions
+(`convert.yml`) mengubahnya jadi satu `.blend` yang disimpan dengan Blender 2.80,
+lalu dikirim balik lewat Telegram. Membuka `.blend` jauh lebih cepat daripada import
+glb/fbx di Blender HP.
+
+- **Kirim file**: lampirkan sebagai dokumen. Batas Telegram untuk bot: **20 MB**.
+  Lebih besar: kirim sebagai link (`/convert <url>` atau tempel link saja).
+- **Format**: glb, gltf, fbx, obj, dae, 3ds, ply, stl, x3d/wrl, abc, usd*, atau `.zip` berisi
+  model + tekstur. Tidak didukung: `.rar`, `.7z`, zip berpassword.
+- **GTA**: kirim `.zip` berisi `.dff` + `.txd` (diimpor lewat add-on DragonFF).
+- **Link**: Dropbox dan Google Drive publik didukung; MediaFire cuma coba-coba;
+  Sketchfab harus diunduh manual dulu. Link ke alamat internal ditolak.
+- **Hasil**: dikirim ke Telegram; kalau lebih dari ~49 MB dibuat Release `convert-out-<run>`
+  (3 terbaru disimpan).
+- **Manual**: Actions -> "Konversi Model ke Blend" -> Run workflow (isi `url`, atau `tag`+`asset`).
+  Pilihan versi Blender: `2.80` (default, sama dengan Mobox) atau `4.0.2`
+  (file 4.0.2 tidak bisa dibuka di 2.80).
+- Bot cloud (`render-bot.yml`) sekarang butuh izin `actions: write` (sudah diatur di workflow).
