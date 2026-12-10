@@ -258,7 +258,10 @@ class Agent:
             self.tg.edit(chat, mid, "2/3 Upload ke GitHub (%.1f MB)...%s" % (size_mb, ("\n" + note) if note else ""))
             tag = "render-%d" % int(time.time())
             rel = self.gh.create_release(tag, self.cfg["BRANCH"])
-            self.gh.upload_asset(rel, res["path"], asset)
+            # res["path"] adalah alamat versi Windows/Wine (Z:\home\bridge\scene.blend) yang nggak ada di Termux.
+            # File yang sama di sisi Termux ada di folder bridge.
+            local_path = self.bridge.dir / Path(str(res["path"]).replace("\\", "/")).name
+            self.gh.upload_asset(rel, str(local_path), asset)
             self.gh.prune(tag)
             p = PRESETS[preset]
             self.gh.dispatch(self.cfg["BRANCH"], {
