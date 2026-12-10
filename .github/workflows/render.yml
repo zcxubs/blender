@@ -125,6 +125,7 @@ jobs:
 
       - name: Simpan hasil sebagai artifact
         if: always()
+        continue-on-error: true   # cadangan saja; kalau kuota artifact akun penuh, run tidak ikut gagal
         uses: actions/upload-artifact@v4
         with:
           name: render-result
