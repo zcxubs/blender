@@ -65,9 +65,9 @@ jobs:
           case "${{ inputs.blender }}" in 2.80|4.0.2) ;; *) echo "versi Blender hanya 2.80 atau 4.0.2"; exit 1;; esac
           printf '%s' "${{ inputs.tag }}"     | grep -Eq '^[A-Za-z0-9._-]+$'   || { echo "tag tidak valid"; exit 1; }
           printf '%s' "${{ inputs.asset }}"   | grep -Eq '^[A-Za-z0-9._-]+\.blend$' || { echo "asset harus .blend"; exit 1; }
-          printf '%s' "${{ inputs.frames }}"  | grep -Eq '^([0-9]+(-[0-9]+)?)?$' || { echo "frames tidak valid"; exit 1; }
-          printf '%s' "${{ inputs.samples }}" | grep -Eq '^[0-9]*$' || { echo "samples tidak valid"; exit 1; }
-          printf '%s' "${{ inputs.percent }}" | grep -Eq '^[0-9]*$' || { echo "percent tidak valid"; exit 1; }
+          printf '%s\n' "${{ inputs.frames }}"  | grep -Eq '^([0-9]+(-[0-9]+)?)?$' || { echo "frames tidak valid"; exit 1; }
+          printf '%s\n' "${{ inputs.samples }}" | grep -Eq '^[0-9]*$' || { echo "samples tidak valid"; exit 1; }
+          printf '%s\n' "${{ inputs.percent }}" | grep -Eq '^[0-9]*$' || { echo "percent tidak valid"; exit 1; }
 
       - name: Notifikasi mulai
         run: python3 render/notify.py message "Render dimulai di GitHub (${{ inputs.mode }}, Blender ${{ inputs.blender }})..." || true
