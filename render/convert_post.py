@@ -39,7 +39,11 @@ def publish_release(blend, info):
     """Simpan .blend sebagai asset Release dan pangkas yang lama. Mengembalikan URL halaman release atau ''."""
     repo, run = os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("GITHUB_RUN_ID", "0")
     tag = "convert-out-%s" % run
-    res = gh("release", "create", tag, str(blend), "--repo", repo, "--prerelease", "--title", tag,
+    import zipfile
+    zpath = Path(blend).with_suffix(".zip")      # salinan dalam zip: gampang diunduh/dibuka di HP
+    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.write(blend, Path(blend).name)
+    res = gh("release", "create", tag, str(zpath), str(blend), "--repo", repo, "--prerelease", "--title", tag,
              "--notes", "Hasil konversi %s (dihapus otomatis, disimpan %d terbaru)." % (info.get("name", ""), KEEP_RELEASES))
     if res.returncode != 0:
         print("gagal membuat release:", res.stderr.strip())
