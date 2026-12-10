@@ -66,21 +66,24 @@ centang "Render Bridge (Termux)". Ulang kalau Blender ditutup (atau Save Prefere
 
 ## Mode cloud: bot Telegram di GitHub, tanpa Termux (opsional)
 
-Jalur Termux di atas **tetap ada dan nggak berubah**. Mode cloud adalah jalur kedua: bot Telegram-nya jalan di GitHub Actions,
-dan add-on di Blender Mobox yang bertanya ke GitHub sendiri (hanya koneksi keluar dari HP) lalu menyimpan scene, upload, dan memicu render.
+Jalur Termux di atas **tetap ada dan nggak berubah** (file `render_bridge_addon.py` dan `agent.py` nggak disentuh).
+Mode cloud adalah jalur kedua dengan **add-on terpisah: `render_bridge_cloud_addon.py`** ("Render Bridge Cloud (GitHub)").
+Bot Telegram-nya jalan di GitHub Actions, dan add-on di Blender Mobox bertanya ke GitHub sendiri (hanya koneksi keluar dari HP),
+lalu menyimpan scene, upload, dan memicu render.
 
 ```
 Telegram <-> bot di GitHub Actions --tulis--> release "bridge-req" --dibaca add-on (tiap ~5 dtk)
-Blender Mobox (add-on): simpan scene -> upload ke Release -> picu render.yml; progres ditulis ke release "bridge-res"
+Blender Mobox (add-on cloud): simpan scene -> upload ke Release -> picu render.yml; progres ditulis ke release "bridge-res"
 ```
 
 ### Setup
 1. **Bot Telegram** (disarankan bot baru dari BotFather): simpan tokennya di secret repo `RELAY_BOT_TOKEN`.
    Kalau nggak mau bikin bot baru, bot ini memakai `RENDER_BOT_TOKEN` yang sama dengan agent Termux, tapi
    **agent Termux harus dimatikan dulu** (`pkill -f agent.py`) karena dua bot dengan token yang sama saling rebutan pesan.
-2. **Pasang ulang add-on**: salin `phone/render_bridge_addon.py` yang baru ke HP, lalu Edit -> Preferences -> Add-ons -> Install
-   (timpa yang lama) dan pastikan "Render Bridge (Termux)" tercentang. Buka panelnya, lalu:
-   - centang **Mode cloud (tanpa Termux)**
+2. **Pasang add-on cloud**: salin `phone/render_bridge_cloud_addon.py` ke HP, lalu di Blender Edit -> Preferences -> Add-ons -> Install
+   dan centang **Render Bridge Cloud (GitHub)**. Boleh terpasang bersamaan dengan "Render Bridge (Termux)" (keduanya terpisah).
+   Buka panelnya, lalu:
+   - centang **Aktifkan (tanpa Termux)**
    - **Repo GitHub**: `zcxubs/blender`
    - **Token GitHub**: tempel token (izin Contents + Actions Read/Write). Kalau dikosongkan, add-on membaca `GH_TOKEN` dari
      `~/.render_agent.json` milik Termux (lewat drive `Z:\home`), jadi nggak perlu mengetik ulang.
@@ -89,7 +92,7 @@ Blender Mobox (add-on): simpan scene -> upload ke Release -> picu render.yml; pr
 
 ### Pemakaian
 `/menu` sama seperti agent Termux (Still/Animasi draft/final, versi Blender, engine, Status, `/still 12 final`, `/anim 1-24 draft`).
-Kalau Blender Mobox belum terbuka atau Mode cloud belum menyala, menu bilang "belum terhubung". `/stop` mematikan bot.
+Kalau Blender Mobox belum terbuka atau add-on cloud belum aktif, menu bilang "belum terhubung". `/stop` mematikan bot.
 
 **Penting beda dengan jalur Termux:** di mode cloud upload dikerjakan **oleh Blender sendiri**, jadi Blender harus tetap terbuka
 sampai pesan **3/3** muncul (1/3 menyimpan, 2/3 upload). Setelah 3/3, semuanya bebas ditutup.

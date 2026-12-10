@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bot Telegram yang jalan di GitHub Actions untuk Render Bridge (Mode cloud, tanpa Termux).
+"""Bot Telegram yang jalan di GitHub Actions untuk Render Bridge (tanpa Termux).
 
 Alur:
     Telegram --tombol--> bot ini --tulis--> release "bridge-req"
@@ -131,7 +131,7 @@ class Relay:
     def menu_text(self):
         st = self.blender_summary()
         if st is None:
-            line = "Blender: belum terhubung (buka Blender di Mobox dan aktifkan Mode cloud di add-on Render Bridge)"
+            line = "Blender: belum terhubung (buka Blender di Mobox dan aktifkan add-on Render Bridge Cloud)"
         else:
             line = agent.describe(st)
         return ("Siap render (lewat bot GitHub).\n%s\n\nDraft = 50%% resolusi, 32 samples. Final = ikut setting file .blend.\n"
@@ -154,7 +154,7 @@ class Relay:
             return
         if self.blender_summary() is None:
             self.tg.edit(chat, mid, "Blender Mobox belum terhubung.\nBuka Blender di Mobox, lalu di Edit > Preferences > Add-ons > "
-                                    "Render Bridge centang Mode cloud, isi token, dan tekan Tes koneksi.", self.keyboard())
+                                    "Render Bridge Cloud (GitHub): centang Aktifkan, isi token, dan tekan Tes koneksi.", self.keyboard())
             return
         self.busy = True
         threading.Thread(target=self._job, args=(chat, mid, mode, preset, frames), daemon=True).start()
@@ -179,7 +179,7 @@ class Relay:
                 doc = self.read_res()
                 if doc.get("req_id") != rid:
                     if time.time() - t0 > PICKUP_SECS:
-                        show("Blender nggak merespons. Add-on aktif dan Mode cloud menyala? Coba lagi setelah Tes koneksi OK.", True)
+                        show("Blender nggak merespons. Add-on Render Bridge Cloud aktif dan sudah Tes koneksi OK? Coba lagi setelah Tes koneksi OK.", True)
                         return
                     continue
                 state = doc.get("state")

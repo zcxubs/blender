@@ -1,7 +1,7 @@
 name: Render Bot (Telegram di GitHub)
 
 # Bot Telegram untuk Render Bridge versi cloud: menggantikan agent Termux (agent Termux tetap bisa dipakai).
-# Add-on Render Bridge di Blender Mobox (Mode cloud) membaca permintaan dari bot ini lewat GitHub Release.
+# Add-on "Render Bridge Cloud (GitHub)" di Blender Mobox membaca permintaan dari bot ini lewat GitHub Release.
 on:
   workflow_dispatch:
     inputs:
