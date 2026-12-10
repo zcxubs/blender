@@ -59,9 +59,7 @@ jobs:
           case "$NOTIFY_MODE" in render|relay|none) ;; *) echo "notify harus render, relay, atau none"; exit 1;; esac
           case "$IN_CLEANUP" in true|false) ;; *) echo "cleanup harus true atau false"; exit 1;; esac
           name_re='^[A-Za-z0-9._][A-Za-z0-9._-]*$'
-          if [ "$IN_URL" = "repo" ]; then
-            cp testfx/* incoming/
-          elif [ -n "$IN_URL" ]; then
+          if [ -n "$IN_URL" ] && [ "$IN_URL" != "repo" ]; then
             [ -z "$IN_TAG$IN_ASSET" ] || { echo "isi url ATAU tag+asset, jangan keduanya"; exit 1; }
           else
             [[ "$IN_TAG" =~ $name_re ]]   || { echo "tag tidak valid"; exit 1; }
@@ -79,7 +77,9 @@ jobs:
         run: |
           set -eu
           mkdir -p incoming
-          if [ -n "$IN_URL" ]; then
+          if [ "$IN_URL" = "repo" ]; then
+            cp testfx/* incoming/
+          elif [ -n "$IN_URL" ]; then
             python3 render/fetch_model.py download "$IN_URL" incoming --err-file fetch.err
           else
             gh release download "$IN_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$IN_ASSET" --dir incoming
