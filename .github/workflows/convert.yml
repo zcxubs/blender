@@ -59,7 +59,9 @@ jobs:
           case "$NOTIFY_MODE" in render|relay|none) ;; *) echo "notify harus render, relay, atau none"; exit 1;; esac
           case "$IN_CLEANUP" in true|false) ;; *) echo "cleanup harus true atau false"; exit 1;; esac
           name_re='^[A-Za-z0-9._][A-Za-z0-9._-]*$'
-          if [ -n "$IN_URL" ]; then
+          if [ "$IN_URL" = "repo" ]; then
+            cp testfx/* incoming/
+          elif [ -n "$IN_URL" ]; then
             [ -z "$IN_TAG$IN_ASSET" ] || { echo "isi url ATAU tag+asset, jangan keduanya"; exit 1; }
           else
             [[ "$IN_TAG" =~ $name_re ]]   || { echo "tag tidak valid"; exit 1; }
