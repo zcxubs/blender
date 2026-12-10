@@ -63,3 +63,41 @@ centang "Render Bridge (Termux)". Ulang kalau Blender ditutup (atau Save Prefere
 - Menyimpan salinan ikut membungkus resource di scene yang sedang terbuka (file jadi lebih besar saat kamu save sendiri).
 - Blender 2.80 Linux di runner belum terverifikasi dari sini; kalau gagal, pilih Blender 4.0.2 lewat tombol.
 - Menit Actions: 2 vCPU, repo private ~2.000 menit/bulan, maksimal 6 jam per job.
+
+## Mode cloud: bot Telegram di GitHub, tanpa Termux (opsional)
+
+Jalur Termux di atas **tetap ada dan nggak berubah**. Mode cloud adalah jalur kedua: bot Telegram-nya jalan di GitHub Actions,
+dan add-on di Blender Mobox yang bertanya ke GitHub sendiri (hanya koneksi keluar dari HP) lalu menyimpan scene, upload, dan memicu render.
+
+```
+Telegram <-> bot di GitHub Actions --tulis--> release "bridge-req" --dibaca add-on (tiap ~5 dtk)
+Blender Mobox (add-on): simpan scene -> upload ke Release -> picu render.yml; progres ditulis ke release "bridge-res"
+```
+
+### Setup
+1. **Bot Telegram** (disarankan bot baru dari BotFather): simpan tokennya di secret repo `RELAY_BOT_TOKEN`.
+   Kalau nggak mau bikin bot baru, bot ini memakai `RENDER_BOT_TOKEN` yang sama dengan agent Termux, tapi
+   **agent Termux harus dimatikan dulu** (`pkill -f agent.py`) karena dua bot dengan token yang sama saling rebutan pesan.
+2. **Pasang ulang add-on**: salin `phone/render_bridge_addon.py` yang baru ke HP, lalu Edit -> Preferences -> Add-ons -> Install
+   (timpa yang lama) dan pastikan "Render Bridge (Termux)" tercentang. Buka panelnya, lalu:
+   - centang **Mode cloud (tanpa Termux)**
+   - **Repo GitHub**: `zcxubs/blender`
+   - **Token GitHub**: tempel token (izin Contents + Actions Read/Write). Kalau dikosongkan, add-on membaca `GH_TOKEN` dari
+     `~/.render_agent.json` milik Termux (lewat drive `Z:\home`), jadi nggak perlu mengetik ulang.
+   - tekan **Tes koneksi GitHub**. Harus muncul "Koneksi OK". Kalau error sertifikat HTTPS, itu batasan Wine/Mobox (lihat Batasan).
+3. **Nyalakan bot**: GitHub -> Actions -> **Render Bot (Telegram di GitHub)** -> Run workflow. Telegram membalas "Bot GitHub aktif".
+
+### Pemakaian
+`/menu` sama seperti agent Termux (Still/Animasi draft/final, versi Blender, engine, Status, `/still 12 final`, `/anim 1-24 draft`).
+Kalau Blender Mobox belum terbuka atau Mode cloud belum menyala, menu bilang "belum terhubung". `/stop` mematikan bot.
+
+**Penting beda dengan jalur Termux:** di mode cloud upload dikerjakan **oleh Blender sendiri**, jadi Blender harus tetap terbuka
+sampai pesan **3/3** muncul (1/3 menyimpan, 2/3 upload). Setelah 3/3, semuanya bebas ditutup.
+
+### Batasan mode cloud
+- Bot harus dinyalakan lewat *Run workflow* tiap sesi, mati sendiri kalau idle (default 30 menit) atau maksimal 6 jam, dan selama
+  nyala makan menit Actions.
+- Token GitHub disimpan di preferensi Blender di HP (atau dibaca dari file Termux). Pakai token yang hanya untuk repo ini.
+- Blender 2.80 di Wine/Mobox belum tentu bisa HTTPS: toko sertifikat Wine kadang kosong. Add-on memakai bundel `certifi` kalau ada
+  dan **tidak mematikan verifikasi sertifikat**. Kalau Tes koneksi gagal karena sertifikat, pakai jalur Termux.
+- Jangan jalankan agent Termux dan bot GitHub bersamaan dengan token bot yang sama.

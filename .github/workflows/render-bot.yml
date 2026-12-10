@@ -1,0 +1,37 @@
+name: Render Bot (Telegram di GitHub)
+
+# Bot Telegram untuk Render Bridge versi cloud: menggantikan agent Termux (agent Termux tetap bisa dipakai).
+# Add-on Render Bridge di Blender Mobox (Mode cloud) membaca permintaan dari bot ini lewat GitHub Release.
+on:
+  workflow_dispatch:
+    inputs:
+      idle_minutes:
+        description: "Bot mati sendiri kalau nggak ada perintah selama N menit (hemat kuota menit Actions)"
+        default: "30"
+
+# Cuma boleh satu bot jalan sekaligus (dua poller dengan token sama bakal bentrok).
+concurrency:
+  group: render-bot
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # tulis release "bridge-req" (kotak surat ke add-on)
+  actions: read     # tombol Status membaca run render terakhir
+
+jobs:
+  bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Jalankan bot
+        env:
+          RELAY_BOT_TOKEN: ${{ secrets.RELAY_BOT_TOKEN }}
+          RENDER_BOT_TOKEN: ${{ secrets.RENDER_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GITHUB_TOKEN: ${{ github.token }}
+          IDLE_TIMEOUT_MIN: ${{ inputs.idle_minutes }}
+        run: python3 bot/render_relay.py
