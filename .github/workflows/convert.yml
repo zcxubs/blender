@@ -1,0 +1,140 @@
+name: Konversi Model ke Blend
+
+# Ubah model 3D (glb, fbx, obj, dae, 3ds, ply, stl, usd, atau GTA .dff+.txd lewat DragonFF) jadi satu file .blend
+# yang disimpan dengan versi Blender pilihan (default 2.80 = sama dengan Blender di Mobox), lalu kirim ke Telegram.
+# Dipicu bot Telegram (kirim file atau link ke bot) atau manual lewat Run workflow.
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: "Link unduh model (glb/fbx/obj/dae/zip/dff...). Kosongkan kalau pakai tag + asset"
+        default: ""
+      tag:
+        description: "Tag release berisi file yang diunggah bot (kosong kalau pakai url)"
+        default: ""
+      asset:
+        description: "Nama file di release itu"
+        default: ""
+      blender:
+        description: "Versi Blender untuk menyimpan .blend: 2.80 atau 4.0.2 (samakan dengan Blender di HP)"
+        default: "2.80"
+      notify:
+        description: "Kirim hasil lewat bot: render (agent Termux), relay (bot GitHub), none (cuma simpan di Release)"
+        default: "render"
+      cleanup:
+        description: "Hapus release masukan (convert-in-*) setelah selesai (true/false)"
+        default: "false"
+
+concurrency:
+  group: convert-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # unduh/hapus release masukan, buat release hasil
+
+jobs:
+  convert:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    env:
+      BOT_TOKEN: ${{ (inputs.notify == 'relay' && secrets.RELAY_BOT_TOKEN) || secrets.RENDER_BOT_TOKEN }}
+      CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      GH_TOKEN: ${{ github.token }}
+      NOTIFY_MODE: ${{ inputs.notify }}
+      # Semua input lewat env (bukan disisipkan ke skrip) supaya nggak bisa jadi injeksi perintah.
+      IN_URL: ${{ inputs.url }}
+      IN_TAG: ${{ inputs.tag }}
+      IN_ASSET: ${{ inputs.asset }}
+      IN_BLENDER: ${{ inputs.blender }}
+      IN_CLEANUP: ${{ inputs.cleanup }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Validasi input
+        run: |
+          set -eu
+          case "$IN_BLENDER" in 2.80|4.0.2) ;; *) echo "versi Blender hanya 2.80 atau 4.0.2"; exit 1;; esac
+          case "$NOTIFY_MODE" in render|relay|none) ;; *) echo "notify harus render, relay, atau none"; exit 1;; esac
+          case "$IN_CLEANUP" in true|false) ;; *) echo "cleanup harus true atau false"; exit 1;; esac
+          name_re='^[A-Za-z0-9._][A-Za-z0-9._-]*$'
+          if [ -n "$IN_URL" ]; then
+            [ -z "$IN_TAG$IN_ASSET" ] || { echo "isi url ATAU tag+asset, jangan keduanya"; exit 1; }
+          else
+            [[ "$IN_TAG" =~ $name_re ]]   || { echo "tag tidak valid"; exit 1; }
+            [[ "$IN_ASSET" =~ $name_re ]] || { echo "asset tidak valid"; exit 1; }
+          fi
+          if [ "$IN_CLEANUP" = true ]; then
+            [[ "$IN_TAG" =~ ^convert-in-[0-9]+$ ]] || { echo "cleanup hanya untuk tag convert-in-<angka>"; exit 1; }
+          fi
+
+      - name: Notifikasi mulai
+        if: inputs.notify != 'none'
+        run: python3 render/notify.py message "Konversi dimulai di GitHub (Blender $IN_BLENDER)..." || true
+
+      - name: Ambil file model
+        run: |
+          set -eu
+          mkdir -p incoming
+          if [ -n "$IN_URL" ]; then
+            python3 render/fetch_model.py download "$IN_URL" incoming --err-file fetch.err
+          else
+            gh release download "$IN_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$IN_ASSET" --dir incoming
+          fi
+          python3 render/fetch_model.py prepare incoming work --err-file fetch.err
+          echo "KIND=$(python3 -c "import json;print(json.load(open('work/plan.json'))['kind'])")" >> "$GITHUB_ENV"
+
+      - name: Pasang dependensi sistem
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb libgl1 libglu1-mesa libxi6 libxrender1 libxxf86vm1 \
+            libxfixes3 libsm6 libx11-6 libxkbcommon0 libfreetype6 libegl1
+
+      - name: Cache Blender
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: blender-dist
+          key: blender-render-${{ inputs.blender }}   # kunci sama dengan render.yml: Blender-nya dipakai bersama
+
+      - name: Unduh Blender
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          mkdir -p blender-dist
+          if [ "$IN_BLENDER" = "2.80" ]; then
+            URL=https://download.blender.org/release/Blender2.80/blender-2.80-linux-glibc217-x86_64.tar.bz2
+            curl -fsSL --retry 3 "$URL" | tar -xj -C blender-dist --strip-components=1
+          else
+            URL=https://download.blender.org/release/Blender4.0/blender-4.0.2-linux-x64.tar.xz
+            curl -fsSL --retry 3 "$URL" | tar -xJ -C blender-dist --strip-components=1
+          fi
+          ./blender-dist/blender --version | head -n 1
+
+      - name: Pasang add-on DragonFF (khusus model GTA .dff)
+        if: env.KIND == 'dff'
+        run: |
+          set -eu
+          mkdir -p blender-scripts/addons
+          git clone --depth 1 https://github.com/Parik27/DragonFF blender-scripts/addons/DragonFF
+          git -C blender-scripts/addons/DragonFF log -1 --format='DragonFF %h (%ad)' --date=short
+
+      - name: Konversi ke .blend
+        run: |
+          set -u
+          mkdir -p out blender-scripts/addons
+          # Token tidak diteruskan ke Blender.
+          env -u BOT_TOKEN -u GH_TOKEN -u CHAT_ID BLENDER_USER_SCRIPTS="$PWD/blender-scripts" \
+            xvfb-run -a ./blender-dist/blender -b --factory-startup --python-exit-code 1 \
+            --python render/convert_job.py -- --plan work/plan.json --out out \
+            2>&1 | tee convert.log | tail -n 3000
+          exit "${PIPESTATUS[0]}"
+
+      - name: Kirim hasil
+        if: always()
+        run: python3 render/convert_post.py out --log convert.log --fetch-err fetch.err
+
+      - name: Hapus release masukan
+        if: always() && inputs.cleanup == 'true'
+        run: gh release delete "$IN_TAG" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true

@@ -206,6 +206,18 @@ class Relay:
         finally:
             self.busy = False
 
+    def convert(self, chat, url="", document=None):
+        """Ubah model jadi .blend di GitHub (convert.yml). Hasil dikirim lewat bot yang sama dengan bot ini."""
+        if not url and not document:
+            self.tg.send(chat, agent.CONVERT_HELP)
+            return
+        notify = "render" if self.cfg["SHARED_TOKEN"] else "relay"   # token sama dengan agent Termux -> secret RENDER_BOT_TOKEN
+        try:
+            text = agent.start_conversion(self.tg, self.gh, self.cfg["BRANCH"], self.settings["blender"], notify, url, document)
+        except (urllib.error.URLError, OSError, ValueError, KeyError) as exc:
+            text = "Gagal memulai konversi: %s" % exc
+        self.tg.send(chat, text)
+
     # ---- update Telegram
     def handle(self, upd):
         owner = self.cfg["OWNER_ID"]
@@ -238,11 +250,19 @@ class Relay:
             return
         self.last_activity = time.time()
         chat = msg["chat"]["id"]
-        cmd, _, arg = (msg.get("text") or "").strip().partition(" ")
+        if msg.get("document"):     # berkas model kiriman user -> konversi ke .blend
+            self.convert(chat, document=msg["document"])
+            return
+        text = (msg.get("text") or "").strip()
+        cmd, _, arg = text.partition(" ")
         cmd = cmd.split("@")[0].lower()
         parts = arg.split()
         preset = "final" if "final" in parts else "draft"
-        if cmd in ("/start", "/menu", "/render"):
+        if cmd == "/convert":
+            self.convert(chat, url=arg.strip())
+        elif agent.URL_RE.fullmatch(text):    # cukup kirim link saja
+            self.convert(chat, url=text)
+        elif cmd in ("/start", "/menu", "/render"):
             self.tg.send(chat, self.menu_text(), self.keyboard())
         elif cmd == "/anim":     # /anim 1-24 final
             frames = next((p for p in parts if re.fullmatch(r"\d+(-\d+)?", p)), "")
@@ -256,7 +276,8 @@ class Relay:
         elif cmd == "/id":
             self.tg.send(chat, "ID kamu: %d" % msg["from"]["id"])
         else:
-            self.tg.send(chat, "Ketik /menu untuk tombol render.\n/still 12 final, /anim 1-24 draft juga bisa. /stop untuk mematikan bot.")
+            self.tg.send(chat, "Ketik /menu untuk tombol render.\n/still 12 final, /anim 1-24 draft juga bisa. /stop untuk mematikan bot.\n"
+                         "Kirim file model atau /convert <link> untuk diubah jadi .blend.")
 
     def loop(self):
         owner = self.cfg["OWNER_ID"]

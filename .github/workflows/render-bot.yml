@@ -16,7 +16,7 @@ concurrency:
 
 permissions:
   contents: write   # tulis release "bridge-req" (kotak surat ke add-on)
-  actions: read     # tombol Status membaca run render terakhir
+  actions: write    # tombol Status membaca run terakhir; /convert memicu convert.yml
 
 jobs:
   bot:

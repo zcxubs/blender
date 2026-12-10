@@ -1,0 +1,165 @@
+"""Ubah model 3D (glb/fbx/obj/dae/...) menjadi satu file .blend. Jalan DI DALAM Blender (background):
+
+    blender -b --python render/convert_job.py -- --plan work/plan.json --out out
+
+plan.json dibuat oleh render/fetch_model.py. Hasil: <out>/<name>.blend dan <out>/info.json.
+Kompatibel Blender 2.80 (Python 3.7) sampai versi baru: operator impor dicoba berurutan sesuai yang tersedia.
+"""
+import json
+import os
+import sys
+import traceback
+
+import bpy
+
+# Operator impor per ekstensi, dicoba berurutan; yang pertama tersedia di versi Blender ini dipakai.
+IMPORTERS = {
+    ".glb": [("import_scene", "gltf")],
+    ".gltf": [("import_scene", "gltf")],
+    ".fbx": [("import_scene", "fbx"), ("wm", "fbx_import")],
+    ".obj": [("wm", "obj_import"), ("import_scene", "obj")],
+    ".dae": [("wm", "collada_import")],
+    ".3ds": [("import_scene", "autodesk_3ds"), ("import_scene", "max3ds")],
+    ".ply": [("wm", "ply_import"), ("import_mesh", "ply")],
+    ".stl": [("wm", "stl_import"), ("import_mesh", "stl")],
+    ".x3d": [("import_scene", "x3d")],
+    ".wrl": [("import_scene", "x3d")],
+    ".abc": [("wm", "alembic_import")],
+    ".usd": [("wm", "usd_import")],
+    ".usda": [("wm", "usd_import")],
+    ".usdc": [("wm", "usd_import")],
+    ".usdz": [("wm", "usd_import")],
+}
+# Add-on bawaan yang perlu dinyalakan (id berbeda antar versi; yang tidak ada diabaikan).
+BUILTIN_ADDONS = ("io_scene_gltf2", "io_scene_fbx", "io_scene_obj", "io_scene_3ds", "io_scene_x3d",
+                  "io_mesh_ply", "io_mesh_stl")
+
+
+def log(*args):
+    print("[convert]", *args, flush=True)
+
+
+def get_args():
+    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    opts = {"plan": None, "out": None}
+    for i, a in enumerate(argv):
+        if a in ("--plan", "--out") and i + 1 < len(argv):
+            opts[a[2:]] = argv[i + 1]
+    if not opts["plan"] or not opts["out"]:
+        raise SystemExit("pakai: --plan plan.json --out folder")
+    return opts
+
+
+def enable_addon(name):
+    import addon_utils
+    try:
+        addon_utils.enable(name, default_set=False)
+        return True
+    except Exception as exc:
+        log("add-on %s tidak bisa dinyalakan: %s" % (name, exc))
+        return False
+
+
+def find_op(module, name):
+    """Operator bpy.ops.<module>.<name> kalau ada di versi ini, kalau tidak None."""
+    try:
+        fn = getattr(getattr(bpy.ops, module), name)
+        fn.get_rna_type()
+        return fn
+    except Exception:
+        return None
+
+
+def import_single(path, ext):
+    for module, name in IMPORTERS.get(ext, []):
+        fn = find_op(module, name)
+        if fn is not None:
+            log("impor %s dengan bpy.ops.%s.%s" % (os.path.basename(path), module, name))
+            result = fn(filepath=path)
+            if "FINISHED" not in result:
+                raise RuntimeError("impor gagal (%s)" % ",".join(result))
+            return "%s.%s" % (module, name)
+    raise RuntimeError("Blender %s tidak punya importer untuk %s" % (bpy.app.version_string, ext))
+
+
+def import_dff(plan, root):
+    """GTA RenderWare lewat add-on DragonFF: semua .txd dan .dff dalam satu folder, txd dulu."""
+    if not enable_addon("DragonFF"):
+        raise RuntimeError("add-on DragonFF nggak bisa dinyalakan di Blender %s (lihat log)" % bpy.app.version_string)
+    fn = find_op("import_scene", "dff")
+    if fn is None:
+        raise RuntimeError("DragonFF aktif tapi operator import_scene.dff tidak ditemukan")
+    folder = os.path.join(root, plan["dff_dir"])
+    names = sorted(plan["txd"]) + sorted(plan["dff"])
+    log("impor DFF: %d dff, %d txd" % (len(plan["dff"]), len(plan["txd"])))
+    result = fn(filepath=os.path.join(folder, names[0]), directory=folder + os.sep,
+                files=[{"name": n} for n in names], txd_pack=True, txd_apply_to_objects=True)
+    if "FINISHED" not in result:
+        raise RuntimeError("impor DFF gagal (%s)" % ",".join(result))
+    return "DragonFF import_scene.dff"
+
+
+def pack_everything():
+    try:
+        bpy.ops.file.pack_all()
+    except Exception:
+        for img in bpy.data.images:     # cadangan: bungkus satu per satu, yang gagal dilewati
+            if img.source == "FILE" and not img.packed_file:
+                try:
+                    img.pack()
+                except Exception:
+                    pass
+
+
+def unpacked_images():
+    out = []
+    for img in bpy.data.images:
+        if img.name in ("Render Result", "Viewer Node") or img.source == "GENERATED":
+            continue
+        if img.source == "FILE" and not img.packed_file:
+            out.append(img.filepath or img.name)
+    return out
+
+
+def main():
+    opts = get_args()
+    with open(opts["plan"]) as fh:
+        plan = json.load(fh)
+    root = os.path.dirname(os.path.abspath(opts["plan"]))
+    os.makedirs(opts["out"], exist_ok=True)
+    out_name = plan["name"] + ".blend"
+    out_path = os.path.join(opts["out"], out_name)
+    info = {"ok": False, "name": out_name, "blender": bpy.app.version_string, "main": plan.get("main", ""),
+            "importer": "", "warnings": list(plan.get("warnings", []))}
+    try:
+        bpy.ops.wm.read_factory_settings(use_empty=True)    # scene kosong: hanya isi modelnya yang tersimpan
+        for addon in BUILTIN_ADDONS:
+            enable_addon(addon)
+        if plan["kind"] == "dff":
+            info["importer"] = import_dff(plan, root)
+        else:
+            info["importer"] = import_single(os.path.join(root, plan["main"]), plan["ext"])
+
+        pack_everything()
+        info["warnings"] += ["Tekstur tidak ikut terbungkus: %s" % p for p in unpacked_images()[:10]]
+        meshes = [o for o in bpy.data.objects if o.type == "MESH"]
+        info.update(objects=len(bpy.data.objects), meshes=len(meshes),
+                    polys=sum(len(o.data.polygons) for o in meshes),
+                    materials=len(bpy.data.materials),
+                    images=len([i for i in bpy.data.images if i.name not in ("Render Result", "Viewer Node")]))
+        if not bpy.data.objects:
+            raise RuntimeError("impor selesai tapi tidak ada objek yang masuk")
+        bpy.ops.wm.save_as_mainfile(filepath=out_path, compress=True)
+        info["size"] = os.path.getsize(out_path)
+        info["ok"] = True
+    except Exception as exc:
+        info["error"] = "%s: %s" % (type(exc).__name__, exc)
+        traceback.print_exc()
+    finally:
+        with open(os.path.join(opts["out"], "info.json"), "w") as fh:
+            json.dump(info, fh, indent=1)
+    log("selesai:", json.dumps({k: v for k, v in info.items() if k != "warnings"}))
+    sys.exit(0 if info["ok"] else 1)
+
+
+main()
