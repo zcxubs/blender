@@ -74,18 +74,18 @@ EXTRA_WARNINGS = []
 
 
 def patch_gltf_alpha():
-    """Blender 2.80: importer glTF bawaan error ('NoneType' has no attribute 'nodes') pada material dengan
-    alpha mode non-OPAQUE karena node_tree belum ada. Pastikan node_tree ada, dan kalau pengaturan alpha
-    tetap gagal, lewati saja supaya modelnya tetap masuk."""
+    """Blender 2.80: importer glTF bawaan error ("'NoneType' object has no attribute 'nodes'") pada material
+    yang node_tree-nya belum ada (mis. normal map / alpha dipasang sebelum node dibuat). Sebelum tiap langkah
+    material, pastikan use_nodes menyala; kalau langkah alpha tetap gagal, lewati supaya model tetap masuk."""
     try:
         import importlib
-        mod = importlib.import_module("io_scene_gltf2.blender.imp.gltf2_blender_material")
-        cls = mod.BlenderMaterial
-        orig = cls.blender_alpha
+        import inspect
+        import pkgutil
+        pkg = importlib.import_module("io_scene_gltf2.blender.imp")
     except Exception:
         return
 
-    def safe(gltf, material_idx, vertex_color, alpha_mode):
+    def ensure(gltf, material_idx, vertex_color):
         try:
             pym = gltf.data.materials[material_idx]
             mat = bpy.data.materials.get(pym.blender_material.get(vertex_color))
@@ -93,15 +93,46 @@ def patch_gltf_alpha():
                 mat.use_nodes = True
         except Exception:
             pass
-        try:
-            return orig(gltf, material_idx, vertex_color, alpha_mode)
-        except Exception as exc:
-            msg = "Transparansi material %s dilewati (%s)" % (material_idx, exc)
-            if msg not in EXTRA_WARNINGS and len(EXTRA_WARNINGS) < 10:
-                EXTRA_WARNINGS.append(msg)
 
-    cls.blender_alpha = staticmethod(safe)
-    log("patch alpha glTF dipasang")
+    def wrap(func, tolerant):
+        def inner(*args, **kwargs):
+            if len(args) >= 3:
+                ensure(*args[:3])
+            if not tolerant:
+                return func(*args, **kwargs)
+            try:
+                return func(*args, **kwargs)
+            except Exception as exc:
+                msg = "Langkah material %s dilewati (%s)" % (func.__name__, exc)
+                if msg not in EXTRA_WARNINGS and len(EXTRA_WARNINGS) < 10:
+                    EXTRA_WARNINGS.append(msg)
+        inner.__name__ = func.__name__
+        return inner
+
+    wrapped = 0
+    for info in pkgutil.iter_modules(pkg.__path__):
+        if not info.name.startswith("gltf2_blender_") or not any(
+                k in info.name for k in ("material", "map_", "pbr", "KHR_materials")):
+            continue
+        try:
+            mod = importlib.import_module("%s.%s" % (pkg.__name__, info.name))
+        except Exception:
+            continue
+        for cls in [v for v in vars(mod).values() if inspect.isclass(v) and v.__module__ == mod.__name__]:
+            for name, raw in list(vars(cls).items()):
+                if not isinstance(raw, staticmethod):
+                    continue
+                func = raw.__func__
+                try:
+                    params = list(inspect.signature(func).parameters)[:3]
+                except (TypeError, ValueError):
+                    continue
+                if params == ["gltf", "material_idx", "vertex_color"] or (
+                        params[:1] == ["gltf"] and "material_idx" in params):
+                    tolerant = name in ("blender_alpha", "create_nodetree") or "alpha" in name
+                    setattr(cls, name, staticmethod(wrap(func, tolerant)))
+                    wrapped += 1
+    log("patch material glTF dipasang pada %d fungsi" % wrapped)
 
 
 def import_single(path, ext):
