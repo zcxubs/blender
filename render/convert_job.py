@@ -145,8 +145,32 @@ def patch_gltf_alpha():
     log("patch material glTF dipasang pada %d fungsi" % wrapped)
 
 
+def log_gltf_materials(path):
+    """Diagnostik: ringkasan material di file glTF/GLB (ekstensi yang dipakai, key pbr) ke log."""
+    try:
+        import struct
+        with open(path, "rb") as fh:
+            head = fh.read(12)
+            if head[:4] == b"glTF":
+                length, kind = struct.unpack("<II", fh.read(8))
+                doc = json.loads(fh.read(length).decode("utf-8"))
+            else:
+                fh.seek(0)
+                doc = json.loads(fh.read().decode("utf-8"))
+        log("glTF extensionsUsed:", doc.get("extensionsUsed"), "| extensionsRequired:", doc.get("extensionsRequired"))
+        for i, m in enumerate(doc.get("materials", [])[:60]):
+            pbr = m.get("pbrMetallicRoughness")
+            log("  mat[%d] %s pbr=%s ext=%s alpha=%s extra=%s" % (
+                i, m.get("name"), (sorted(pbr) if pbr is not None else None),
+                {k: sorted(v) if isinstance(v, dict) else v for k, v in (m.get("extensions") or {}).items()},
+                m.get("alphaMode"), [k for k in m if k not in ("name", "pbrMetallicRoughness", "extensions", "alphaMode", "doubleSided")]))
+    except Exception as exc:
+        log("ringkasan glTF gagal:", exc)
+
+
 def import_single(path, ext):
     if ext in (".glb", ".gltf"):
+        log_gltf_materials(path)
         patch_gltf_alpha()
     for module, name in IMPORTERS.get(ext, []):
         fn = find_op(module, name)
