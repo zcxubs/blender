@@ -74,13 +74,13 @@ def pack_everything():
     try:
         bpy.ops.file.pack_all()
     except Exception:
-        # Cadangan kalau operator butuh konteks UI.
-        for img in bpy.data.images:
-            if img.source == "FILE" and not img.packed_file:
-                try:
-                    img.pack()
-                except Exception:
-                    pass
+        pass    # satu file hilang bikin pack_all berhenti; lanjut satu per satu di bawah
+    for img in bpy.data.images:     # yang bisa dibungkus dibungkus, yang hilang dilewati (jadi peringatan)
+        if img.source == "FILE" and not img.packed_file:
+            try:
+                img.pack()
+            except Exception:
+                pass
 
 
 def export_copy():
@@ -88,7 +88,7 @@ def export_copy():
     tmp = out + ".part"
     prev_autopack = bpy.data.use_autopack
     try:
-        bpy.data.use_autopack = True
+        bpy.data.use_autopack = False   # autopack saat simpan melempar error kalau ada gambar hilang
         pack_everything()
         warnings = preflight()
         bpy.ops.wm.save_as_mainfile(filepath=tmp, copy=True, compress=True)
