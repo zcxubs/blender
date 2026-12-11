@@ -293,7 +293,7 @@ class Relay:
                 self.tg.send(owner, "Bot GitHub berhenti karena idle %d menit. Nyalakan lagi lewat Actions > Render Bot." % self.cfg["IDLE"])
                 return
             try:
-                updates = self.tg.call("getUpdates", offset=offset, timeout=25)["result"]
+                updates = self.tg.call("getUpdates", offset=offset, timeout=25, allowed_updates=["message", "callback_query"])["result"]
             except (urllib.error.URLError, OSError, ValueError) as exc:
                 log("getUpdates gagal:", exc)
                 time.sleep(5)

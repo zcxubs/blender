@@ -47,7 +47,7 @@ def setup_interactive(cfg, path):
         tg = Telegram(cfg["BOT_TOKEN"])
         while not cfg.get("OWNER_ID"):
             try:
-                for upd in tg.call("getUpdates", timeout=20)["result"]:
+                for upd in tg.call("getUpdates", timeout=20, allowed_updates=["message", "callback_query"])["result"]:
                     msg = upd.get("message")
                     if msg:
                         cfg["OWNER_ID"] = msg["from"]["id"]
@@ -425,7 +425,7 @@ class Agent:
         self.tg.send(self.cfg["OWNER_ID"], "Agent HP aktif. Ketik /menu.")
         while True:
             try:
-                updates = self.tg.call("getUpdates", offset=offset, timeout=50)["result"]
+                updates = self.tg.call("getUpdates", offset=offset, timeout=50, allowed_updates=["message", "callback_query"])["result"]
             except (urllib.error.URLError, OSError, ValueError) as exc:
                 print("getUpdates gagal:", exc)
                 time.sleep(5)
