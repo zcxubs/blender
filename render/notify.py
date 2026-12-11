@@ -29,12 +29,26 @@ def _cfg():
     return "%s/bot%s" % (base, token), chat
 
 
+def _open(req, timeout, quiet=False):
+    """urlopen + tampilkan alasan penolakan Telegram (tanpa token) supaya log Actions jelas."""
+    try:
+        return urllib.request.urlopen(req, timeout=timeout).read()
+    except urllib.error.HTTPError as exc:
+        if not quiet:
+            try:
+                desc = json.loads(exc.read().decode("utf-8", "replace")).get("description", "")
+            except Exception:
+                desc = ""
+            print("Telegram menolak: HTTP %d %s" % (exc.code, desc), file=sys.stderr)
+        raise
+
+
 def message(text):
     api, chat = _cfg()
     for i in range(0, max(len(text), 1), 3900):
         data = json.dumps({"chat_id": chat, "text": text[i:i + 3900]}).encode()
         req = urllib.request.Request(api + "/sendMessage", data=data, headers={"Content-Type": "application/json"})
-        urllib.request.urlopen(req, timeout=30).read()
+        _open(req, 30)
 
 
 def _upload(method, field, path, caption, extra=None):
@@ -57,7 +71,7 @@ def _upload(method, field, path, caption, extra=None):
         "%s/%s" % (api, method), data=body,
         headers={"Content-Type": "multipart/form-data; boundary=%s" % boundary},
     )
-    urllib.request.urlopen(req, timeout=300).read()
+    _open(req, 300, quiet=(method == "sendPhoto"))
 
 
 def send_file(path, caption=""):
