@@ -160,7 +160,9 @@ def main():
     info = {"ok": False, "name": out_name, "blender": bpy.app.version_string, "main": plan.get("main", ""),
             "importer": "", "warnings": list(plan.get("warnings", []))}
     try:
-        bpy.ops.wm.read_factory_settings(use_empty=True)    # scene kosong: hanya isi modelnya yang tersimpan
+        bpy.ops.wm.read_factory_settings(use_empty=False)   # scene bawaan Blender (Cube, Light, Camera) + model baru
+        default_objs = set(o.name for o in bpy.data.objects)
+        default_mats = set(m.name for m in bpy.data.materials)
         for addon in BUILTIN_ADDONS:
             enable_addon(addon)
         if plan["kind"] == "dff":
@@ -170,12 +172,13 @@ def main():
 
         pack_everything()
         info["warnings"] += ["Tekstur tidak ikut terbungkus: %s" % p for p in unpacked_images()[:10]]
-        meshes = [o for o in bpy.data.objects if o.type == "MESH"]
-        info.update(objects=len(bpy.data.objects), meshes=len(meshes),
+        new_objs = [o for o in bpy.data.objects if o.name not in default_objs]
+        meshes = [o for o in new_objs if o.type == "MESH"]
+        info.update(objects=len(new_objs), meshes=len(meshes),
                     polys=sum(len(o.data.polygons) for o in meshes),
-                    materials=len(bpy.data.materials),
+                    materials=len([m for m in bpy.data.materials if m.name not in default_mats]),
                     images=len([i for i in bpy.data.images if i.name not in ("Render Result", "Viewer Node")]))
-        if not bpy.data.objects:
+        if not new_objs:
             raise RuntimeError("impor selesai tapi tidak ada objek yang masuk")
         bpy.ops.wm.save_as_mainfile(filepath=out_path, compress=True)
         info["size"] = os.path.getsize(out_path)
