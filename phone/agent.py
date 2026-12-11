@@ -115,8 +115,13 @@ class Telegram:
             p["reply_markup"] = {"inline_keyboard": keyboard}
         try:
             self.call("editMessageText", **p)
-        except urllib.error.HTTPError:
-            pass   # "message is not modified" dan sejenisnya
+        except urllib.error.HTTPError as exc:
+            try:
+                body = exc.read().decode("utf-8", "replace")[:200]
+            except Exception:
+                body = ""
+            if "not modified" not in body:     # selain "tidak berubah": tampilkan penyebabnya, jangan diam
+                print("[agent] edit pesan gagal: HTTP %s %s" % (exc.code, body), flush=True)
 
 
 class GitHub:
@@ -363,6 +368,7 @@ class Agent:
             msg = q["message"]
             chat, mid, data = msg["chat"]["id"], msg["message_id"], q.get("data", "")
             self.tg.call("answerCallbackQuery", callback_query_id=q["id"])
+            print("[agent] tombol: %s (Blender=%s, engine=%s)" % (data, self.settings["blender"], self.settings["engine"]), flush=True)
             if data.startswith("go:"):
                 _, mode, preset = data.split(":")
                 self.run_render(chat, mid, mode, preset)
