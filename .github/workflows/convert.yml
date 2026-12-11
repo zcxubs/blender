@@ -78,12 +78,13 @@ jobs:
           set -eu
           mkdir -p incoming
           if [ -n "$IN_URL" ]; then
-            python3 render/fetch_model.py download "$IN_URL" incoming --err-file fetch.err
+            # satu atau banyak link (dipisah spasi/baris/koma); banyak link = digabung jadi satu .blend
+            python3 render/fetch_model.py multi "$IN_URL" incoming work --err-file fetch.err
           else
             gh release download "$IN_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$IN_ASSET" --dir incoming
+            python3 render/fetch_model.py prepare incoming work --err-file fetch.err
           fi
-          python3 render/fetch_model.py prepare incoming work --err-file fetch.err
-          echo "KIND=$(python3 -c "import json;print(json.load(open('work/plan.json'))['kind'])")" >> "$GITHUB_ENV"
+          echo "KIND=$(python3 -c "import json;p=json.load(open('work/plan.json'));print('dff' if p['kind']=='dff' or p.get('needs_dff') else p['kind'])")" >> "$GITHUB_ENV"
 
       - name: Pasang dependensi sistem
         run: |

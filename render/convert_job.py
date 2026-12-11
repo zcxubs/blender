@@ -73,10 +73,15 @@ def find_op(module, name):
 EXTRA_WARNINGS = []
 
 
+_PATCHED = []
+
+
 def patch_gltf_alpha():
     """Blender 2.80: importer glTF bawaan error ("'NoneType' object has no attribute 'nodes'") pada material
     yang node_tree-nya belum ada (mis. normal map / alpha dipasang sebelum node dibuat). Sebelum tiap langkah
     material, pastikan use_nodes menyala; kalau langkah alpha tetap gagal, lewati supaya model tetap masuk."""
+    if _PATCHED:        # sudah dipasang (konversi banyak model)
+        return
     try:
         import importlib
         import inspect
@@ -142,6 +147,7 @@ def patch_gltf_alpha():
                     # daripada seluruh konversi gagal
                     setattr(cls, name, staticmethod(wrap(func, True, sig)))
                     wrapped += 1
+    _PATCHED.append(True)
     log("patch material glTF dipasang pada %d fungsi" % wrapped)
 
 
@@ -335,6 +341,51 @@ def unpacked_images():
     return out
 
 
+def import_item(plan, root):
+    if plan["kind"] == "dff":
+        return import_dff(plan, root)
+    return import_single(os.path.join(root, plan["main"]), plan["ext"])
+
+
+def import_multi(plan, root, info):
+    """Beberapa model dalam satu scene: tiap model masuk collection sendiri (nama = nama model)."""
+    ok, importers = 0, []
+    for item in plan["items"]:
+        sub_path = os.path.join(root, item["plan"])
+        with open(sub_path) as fh:
+            sub = json.load(fh)
+        sub_root = os.path.dirname(os.path.abspath(sub_path))
+        before = set(o.name for o in bpy.data.objects)
+        cols_before = set(c.name for c in bpy.data.collections)
+        col = bpy.data.collections.new(item["label"])
+        bpy.context.scene.collection.children.link(col)
+        bpy.context.view_layer.active_layer_collection = bpy.context.view_layer.layer_collection.children[col.name]
+        try:
+            importers.append(import_item(sub, sub_root))
+            added = [o for o in bpy.data.objects if o.name not in before]
+            for o in added:     # importer tertentu menaruh objek di collection lain: pindahkan ke collection model ini
+                if o.name not in col.objects:
+                    for c in list(o.users_collection):
+                        c.objects.unlink(o)
+                    col.objects.link(o)
+            for c in [c for c in bpy.data.collections if c.name not in cols_before and c != col]:
+                if not c.objects and not c.children:     # collection kosong bawaan importer
+                    bpy.data.collections.remove(c)
+            if not added:
+                raise RuntimeError("tidak ada objek yang masuk")
+            ok += 1
+            log("model '%s': %d objek" % (item["label"], len(added)))
+        except Exception as exc:
+            traceback.print_exc()
+            info["warnings"].append("Model '%s' gagal diimpor dan dilewati: %s" % (item["label"], exc))
+            bpy.data.collections.remove(col)
+        finally:
+            bpy.context.view_layer.active_layer_collection = bpy.context.view_layer.layer_collection
+    if not ok:
+        raise RuntimeError("semua model gagal diimpor")
+    return ", ".join(sorted(set(importers)))
+
+
 def main():
     opts = get_args()
     with open(opts["plan"]) as fh:
@@ -351,10 +402,10 @@ def main():
         default_mats = set(m.name for m in bpy.data.materials)
         for addon in BUILTIN_ADDONS:
             enable_addon(addon)
-        if plan["kind"] == "dff":
-            info["importer"] = import_dff(plan, root)
+        if plan["kind"] == "multi":
+            info["importer"] = import_multi(plan, root, info)
         else:
-            info["importer"] = import_single(os.path.join(root, plan["main"]), plan["ext"])
+            info["importer"] = import_item(plan, root)
 
         pack_everything()
         info["warnings"] += EXTRA_WARNINGS

@@ -278,6 +278,49 @@ def prepare(in_dir, work_dir):
     return plan
 
 
+MAX_MODELS = 6
+
+
+def split_urls(text):
+    return [u for u in re.split(r"[\s,]+", text or "") if u]
+
+
+def multi(urls_text, in_dir, work_dir):
+    """Satu atau beberapa link. Satu link: perilaku biasa. Banyak link: tiap model diunduh dan disiapkan sendiri
+    (incoming/<n>, work/<n>), lalu work/plan.json berisi daftar item untuk digabung jadi satu .blend."""
+    urls = split_urls(urls_text)
+    if not urls:
+        raise Fail("link kosong")
+    if len(urls) > MAX_MODELS:
+        raise Fail("maksimal %d link sekaligus (kamu kirim %d)" % (MAX_MODELS, len(urls)))
+    if len(urls) == 1:
+        download(urls[0], in_dir)
+        return prepare(in_dir, work_dir)
+    work = Path(work_dir)
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True)
+    items, warnings, names, needs_dff = [], [], [], False
+    for i, url in enumerate(urls, 1):
+        try:
+            print("== link %d dari %d" % (i, len(urls)))
+            sub_in = Path(in_dir) / str(i)
+            download(url, str(sub_in))
+            plan = prepare(str(sub_in), str(work / str(i)))
+        except Fail as exc:
+            raise Fail("link ke-%d: %s" % (i, exc))
+        items.append({"plan": "%d/plan.json" % i, "label": plan["name"], "kind": plan["kind"]})
+        names.append(plan["name"])
+        needs_dff = needs_dff or plan["kind"] == "dff"
+        warnings += ["[%s] %s" % (plan["name"], w) for w in plan.get("warnings", [])]
+    name = clean_name("+".join(names), 60)
+    plan = {"kind": "multi", "items": items, "name": name, "main": ", ".join(names), "ext": "",
+            "needs_dff": needs_dff, "warnings": warnings}
+    (work / "plan.json").write_text(json.dumps(plan, indent=1))
+    print("rencana: gabung %d model -> %s.blend" % (len(items), name))
+    return plan
+
+
 def main(argv):
     err_file = None
     if "--err-file" in argv:
@@ -289,6 +332,8 @@ def main(argv):
             download(argv[1], argv[2])
         elif len(argv) == 3 and argv[0] == "prepare":
             prepare(argv[1], argv[2])
+        elif len(argv) == 4 and argv[0] == "multi":
+            multi(argv[1], argv[2], argv[3])
         else:
             print(__doc__, file=sys.stderr)
             return 2

@@ -254,13 +254,13 @@ class Relay:
             self.convert(chat, document=msg["document"])
             return
         text = (msg.get("text") or "").strip()
-        cmd, _, arg = text.partition(" ")
+        cmd, arg = (text.split(None, 1) + [""])[:2] if text else ("", "")
         cmd = cmd.split("@")[0].lower()
         parts = arg.split()
         preset = "final" if "final" in parts else "draft"
         if cmd == "/convert":
             self.convert(chat, url=arg.strip())
-        elif agent.URL_RE.fullmatch(text):    # cukup kirim link saja
+        elif agent.only_links(text):    # cukup kirim link saja (boleh beberapa: digabung jadi satu .blend)
             self.convert(chat, url=text)
         elif cmd in ("/start", "/menu", "/render"):
             self.tg.send(chat, self.menu_text(), self.keyboard())

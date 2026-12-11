@@ -254,9 +254,21 @@ TG_MAX_DOWNLOAD = 20 * 1024 * 1024    # batas unduh berkas oleh bot Telegram
 CONVERT_EXTS = (".glb", ".gltf", ".fbx", ".obj", ".dae", ".3ds", ".ply", ".stl", ".x3d", ".wrl", ".abc",
                 ".usd", ".usda", ".usdc", ".usdz", ".dff", ".txd", ".zip")
 URL_RE = re.compile(r"https?://\S+")
+MAX_LINKS = 6
+
+
+def split_links(text):
+    """Pisahkan beberapa link (spasi, baris baru, atau koma)."""
+    return [u for u in re.split(r"[\s,]+", text or "") if u]
+
+
+def only_links(text):
+    parts = split_links(text)
+    return bool(parts) and all(URL_RE.fullmatch(u) for u in parts)
 CONVERT_HELP = ("Ubah model 3D jadi .blend (lebih cepat dibuka daripada glb/fbx):\n"
                 "- kirim filenya ke chat ini (glb, gltf, fbx, obj, dae, 3ds, ply, stl, dff+txd, atau .zip; maks 20 MB), atau\n"
                 "- kirim link unduhnya: /convert https://...\n"
+                "- beberapa link sekaligus (spasi atau baris baru, maks 6) = semua model digabung jadi satu .blend\n"
                 "Hasil .blend dikirim balik, disimpan dengan versi Blender di tombol menu.")
 
 
@@ -284,10 +296,13 @@ def start_conversion(tg, gh, branch, blender, notify, url="", document=None):
         inputs.update(tag=tag, asset=asset, cleanup="true")
         what = asset
     else:
-        if not URL_RE.fullmatch(url or ""):
+        links = split_links(url)
+        if not links or not only_links(url):
             return "Link nggak valid. Contoh: /convert https://situs.com/model.glb"
-        inputs["url"] = url
-        what = "link"
+        if len(links) > MAX_LINKS:
+            return "Maksimal %d link sekaligus." % MAX_LINKS
+        inputs["url"] = " ".join(links)
+        what = "link" if len(links) == 1 else "%d link (digabung jadi satu .blend)" % len(links)
     gh.dispatch_workflow(branch, CONVERT_WORKFLOW, inputs)
     return ("Konversi %s dimulai di GitHub (Blender %s). File .blend dikirim ke chat ini kalau sudah selesai, "
             "biasanya 2-5 menit." % (what, blender))
@@ -402,11 +417,11 @@ class Agent:
             self.convert(chat, document=msg["document"])
             return
         text = (msg.get("text") or "").strip()
-        cmd, _, arg = text.partition(" ")
+        cmd, arg = (text.split(None, 1) + [""])[:2] if text else ("", "")
         cmd = cmd.split("@")[0].lower()
         if cmd == "/convert":
             self.convert(chat, url=arg.strip())
-        elif URL_RE.fullmatch(text):    # cukup kirim link saja
+        elif only_links(text):    # cukup kirim link saja (boleh beberapa: digabung jadi satu .blend)
             self.convert(chat, url=text)
         elif cmd in ("/start", "/menu", "/render"):
             self.tg.send(chat, menu_text(self.bridge, self.settings), main_keyboard(self.settings))
