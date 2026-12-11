@@ -70,7 +70,43 @@ def find_op(module, name):
         return None
 
 
+EXTRA_WARNINGS = []
+
+
+def patch_gltf_alpha():
+    """Blender 2.80: importer glTF bawaan error ('NoneType' has no attribute 'nodes') pada material dengan
+    alpha mode non-OPAQUE karena node_tree belum ada. Pastikan node_tree ada, dan kalau pengaturan alpha
+    tetap gagal, lewati saja supaya modelnya tetap masuk."""
+    try:
+        import importlib
+        mod = importlib.import_module("io_scene_gltf2.blender.imp.gltf2_blender_material")
+        cls = mod.BlenderMaterial
+        orig = cls.blender_alpha
+    except Exception:
+        return
+
+    def safe(gltf, material_idx, vertex_color, alpha_mode):
+        try:
+            pym = gltf.data.materials[material_idx]
+            mat = bpy.data.materials.get(pym.blender_material.get(vertex_color))
+            if mat is not None and mat.node_tree is None:
+                mat.use_nodes = True
+        except Exception:
+            pass
+        try:
+            return orig(gltf, material_idx, vertex_color, alpha_mode)
+        except Exception as exc:
+            msg = "Transparansi material %s dilewati (%s)" % (material_idx, exc)
+            if msg not in EXTRA_WARNINGS and len(EXTRA_WARNINGS) < 10:
+                EXTRA_WARNINGS.append(msg)
+
+    cls.blender_alpha = staticmethod(safe)
+    log("patch alpha glTF dipasang")
+
+
 def import_single(path, ext):
+    if ext in (".glb", ".gltf"):
+        patch_gltf_alpha()
     for module, name in IMPORTERS.get(ext, []):
         fn = find_op(module, name)
         if fn is not None:
@@ -171,6 +207,7 @@ def main():
             info["importer"] = import_single(os.path.join(root, plan["main"]), plan["ext"])
 
         pack_everything()
+        info["warnings"] += EXTRA_WARNINGS
         info["warnings"] += ["Tekstur tidak ikut terbungkus: %s" % p for p in unpacked_images()[:10]]
         new_objs = [o for o in bpy.data.objects if o.name not in default_objs]
         meshes = [o for o in new_objs if o.type == "MESH"]
