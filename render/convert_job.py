@@ -168,9 +168,92 @@ def log_gltf_materials(path):
         log("ringkasan glTF gagal:", exc)
 
 
-def import_single(path, ext):
+def strip_gltf_material_extensions(path, out_dir):
+    """Importer glTF Blender 2.80 salah jalur untuk material yang punya ekstensi apa pun (clearcoat, transmission,
+    specular...): warna dan tekstur dasar nggak terpasang. Buat salinan glTF tanpa ekstensi material dan kembalikan
+    nilai ekstensinya supaya bisa dipasang manual ke Principled BSDF setelah impor.
+    Return (path_baru, {nama_material: {ekstensi: nilai}})."""
+    import struct
+    with open(path, "rb") as fh:
+        raw = fh.read()
+    glb = raw[:4] == b"glTF"
+    if glb:
+        total = struct.unpack("<I", raw[8:12])[0]
+        jlen, jtype = struct.unpack("<II", raw[12:20])
+        doc = json.loads(raw[20:20 + jlen].decode("utf-8"))
+        rest = raw[20 + jlen:total]
+    else:
+        doc = json.loads(raw.decode("utf-8"))
+    removed = {}
+    for m in doc.get("materials", []):
+        exts = m.get("extensions")
+        if not exts:
+            continue
+        keep = {k: v for k, v in exts.items() if k == "KHR_materials_pbrSpecularGlossiness"}
+        drop = {k: v for k, v in exts.items() if k not in keep}
+        if drop:
+            removed[m.get("name", "")] = drop
+            if keep:
+                m["extensions"] = keep
+            else:
+                del m["extensions"]
+    if not removed:
+        return path, {}
+    # tulis di folder yang sama supaya .bin/gambar relatif (uri) tetap ketemu
+    out = os.path.join(os.path.dirname(path), "_fixed_" + os.path.basename(path))
+    body = json.dumps(doc, separators=(",", ":")).encode("utf-8")
+    if glb:
+        body += b" " * ((4 - len(body) % 4) % 4)
+        data = struct.pack("<II", len(body), jtype) + body + rest
+        data = b"glTF" + struct.pack("<II", 2, 12 + len(data)) + data
+    else:
+        data = body
+    with open(out, "wb") as fh:
+        fh.write(data)
+    log("ekstensi material dilepas dari %d material (dipasang manual setelah impor)" % len(removed))
+    return out, removed
+
+
+def apply_gltf_extension_values(removed):
+    """Pasang nilai clearcoat / transmission / specular ke Principled BSDF Blender 2.80."""
+    done = 0
+    for name, exts in removed.items():
+        mat = bpy.data.materials.get(name)
+        if mat is None or mat.node_tree is None:
+            continue
+        pr = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if pr is None:
+            continue
+
+        def put(socket, value):
+            try:
+                pr.inputs[socket].default_value = float(value)
+            except Exception:
+                pass
+        cc = exts.get("KHR_materials_clearcoat")
+        if cc:
+            put("Clearcoat", cc.get("clearcoatFactor", 0.0))
+            put("Clearcoat Roughness", cc.get("clearcoatRoughnessFactor", 0.0))
+        tr = exts.get("KHR_materials_transmission")
+        if tr:
+            put("Transmission", tr.get("transmissionFactor", 0.0))
+        sp = exts.get("KHR_materials_specular")
+        if sp and "specularFactor" in sp:
+            put("Specular", 0.5 * float(sp["specularFactor"]))
+        done += 1
+    if done:
+        log("nilai ekstensi material dipasang pada %d material" % done)
+
+
+def import_single(path, ext, work_dir=None):
+    removed = {}
     if ext in (".glb", ".gltf"):
         log_gltf_materials(path)
+        if bpy.app.version < (3, 0, 0) or os.environ.get("CONVERT_FORCE_STRIP"):
+            try:
+                path, removed = strip_gltf_material_extensions(path, None)
+            except Exception as exc:
+                log("gagal melepas ekstensi material, impor apa adanya:", exc)
         patch_gltf_alpha()
     for module, name in IMPORTERS.get(ext, []):
         fn = find_op(module, name)
@@ -179,6 +262,8 @@ def import_single(path, ext):
             result = fn(filepath=path)
             if "FINISHED" not in result:
                 raise RuntimeError("impor gagal (%s)" % ",".join(result))
+            if removed:
+                apply_gltf_extension_values(removed)
             return "%s.%s" % (module, name)
     raise RuntimeError("Blender %s tidak punya importer untuk %s" % (bpy.app.version_string, ext))
 
