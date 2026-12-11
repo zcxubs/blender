@@ -308,6 +308,7 @@ class Agent:
             self.tg.send(chat, "Masih ada render yang sedang dikirim, tunggu sebentar.")
             return
         self.busy = True
+        step = "menyiapkan"
         try:
             self.tg.edit(chat, mid, "1/3 Menyimpan file dari Blender (resource dibungkus)...")
             res = self.bridge.export()
@@ -319,13 +320,16 @@ class Agent:
             note = "\n".join("! " + w for w in res.get("warnings", [])[:8])
             self.tg.edit(chat, mid, "2/3 Upload ke GitHub (%.1f MB)...%s" % (size_mb, ("\n" + note) if note else ""))
             tag = "render-%d" % int(time.time())
+            step = "buat release"
             rel = self.gh.create_release(tag, self.cfg["BRANCH"])
             # res["path"] adalah alamat versi Windows/Wine (Z:\home\bridge\scene.blend) yang nggak ada di Termux.
             # File yang sama di sisi Termux ada di folder bridge.
             local_path = self.bridge.dir / Path(str(res["path"]).replace("\\", "/")).name
+            step = "upload scene"
             self.gh.upload_asset(rel, str(local_path), asset)
             self.gh.prune(tag)
             p = PRESETS[preset]
+            step = "jalankan workflow %s (cabang %s)" % (WORKFLOW, self.cfg["BRANCH"])
             self.gh.dispatch(self.cfg["BRANCH"], {
                 "tag": tag, "asset": asset, "mode": mode, "frames": frames,
                 "samples": p["samples"], "percent": p["percent"],
@@ -336,7 +340,12 @@ class Agent:
                          % (mode, preset, ("\n" + note) if note else ""), main_keyboard(self.settings))
         except urllib.error.HTTPError as exc:
             hint = " (cek izin token GitHub: Contents + Actions)" if exc.code in (401, 403, 404) else ""
-            self.tg.edit(chat, mid, "Gagal ke GitHub: HTTP %d%s" % (exc.code, hint), main_keyboard(self.settings))
+            try:
+                detail = json.loads(exc.read().decode("utf-8", "replace")).get("message", "")[:150]
+            except Exception:
+                detail = ""
+            self.tg.edit(chat, mid, "Gagal ke GitHub saat %s: HTTP %d%s%s" % (
+                step, exc.code, hint, ("\nGitHub: " + detail) if detail else ""), main_keyboard(self.settings))
         except (urllib.error.URLError, OSError) as exc:
             self.tg.edit(chat, mid, "Gagal: %s" % exc, main_keyboard(self.settings))
         finally:
