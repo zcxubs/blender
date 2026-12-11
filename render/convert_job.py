@@ -94,18 +94,28 @@ def patch_gltf_alpha():
         except Exception:
             pass
 
-    def wrap(func, tolerant):
+    def wrap(func, tolerant, sig):
         def inner(*args, **kwargs):
-            if len(args) >= 3:
-                ensure(*args[:3])
-            if not tolerant:
-                return func(*args, **kwargs)
             try:
-                return func(*args, **kwargs)
+                bound = sig.bind(*args, **kwargs)
+                bound.apply_defaults()
+                ensure(bound.arguments["gltf"], bound.arguments["material_idx"], bound.arguments.get("vertex_color"))
+            except Exception:
+                pass
+            try:
+                result = func(*args, **kwargs)
             except Exception as exc:
+                if not tolerant:
+                    raise
                 msg = "Langkah material %s dilewati (%s)" % (func.__name__, exc)
                 if msg not in EXTRA_WARNINGS and len(EXTRA_WARNINGS) < 10:
                     EXTRA_WARNINGS.append(msg)
+                return None
+            try:        # setelah langkah selesai: material harus punya node_tree untuk langkah berikutnya
+                ensure(bound.arguments["gltf"], bound.arguments["material_idx"], bound.arguments.get("vertex_color"))
+            except Exception:
+                pass
+            return result
         inner.__name__ = func.__name__
         return inner
 
@@ -124,13 +134,13 @@ def patch_gltf_alpha():
                     continue
                 func = raw.__func__
                 try:
-                    params = list(inspect.signature(func).parameters)[:3]
+                    sig = inspect.signature(func)
                 except (TypeError, ValueError):
                     continue
-                if params == ["gltf", "material_idx", "vertex_color"] or (
-                        params[:1] == ["gltf"] and "material_idx" in params):
-                    tolerant = name in ("blender_alpha", "create_nodetree") or "alpha" in name
-                    setattr(cls, name, staticmethod(wrap(func, tolerant)))
+                if "gltf" in sig.parameters and "material_idx" in sig.parameters:
+                    # semua langkah material toleran: lebih baik model masuk dengan material sederhana
+                    # daripada seluruh konversi gagal
+                    setattr(cls, name, staticmethod(wrap(func, True, sig)))
                     wrapped += 1
     log("patch material glTF dipasang pada %d fungsi" % wrapped)
 
