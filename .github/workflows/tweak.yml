@@ -1,0 +1,140 @@
+name: Tweak Blend (pasang script .py)
+
+# Pasang script tweak (.py) ke file .blend hasil konversi, lalu kirim .blend barunya.
+# Cara pakai: upload file .py ke folder tweaks/ di repo ini (Add file > Upload files, lalu Commit) -> workflow jalan sendiri
+# memakai .blend hasil konversi TERAKHIR. Atau jalankan manual (Run workflow) untuk memilih script dan sumber .blend.
+on:
+  push:
+    paths:
+      - "tweaks/*.py"
+  workflow_dispatch:
+    inputs:
+      script:
+        description: "Nama file script di folder tweaks/ (contoh: tweak_nissan_parkiran.py)"
+        default: ""
+      source:
+        description: "Sumber .blend: kosong = hasil konversi terakhir; atau tag release (convert-out-123 / tweak-out-123) atau angka run id konversi"
+        default: ""
+      params:
+        description: "Timpa nilai di bagian atas script, pisah titik koma. Contoh: HDRI_STRENGTH=0.8;KAMERA_SUDUT=-40"
+        default: ""
+      blender:
+        description: "Versi Blender: 2.80 atau 4.0.2 (samakan dengan Blender di HP)"
+        default: "2.80"
+      notify:
+        description: "Kirim hasil lewat bot: render (agent Termux), relay (bot GitHub), none (cuma simpan di Release)"
+        default: "render"
+
+concurrency:
+  group: tweak-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # unduh dan buat release
+
+jobs:
+  tweak:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    env:
+      BLENDER_VER: ${{ inputs.blender || '2.80' }}
+      NOTIFY_MODE: ${{ inputs.notify || 'render' }}
+      BOT_TOKEN: ${{ (inputs.notify == 'relay' && secrets.RELAY_BOT_TOKEN) || secrets.RENDER_BOT_TOKEN }}
+      CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      GH_TOKEN: ${{ github.token }}
+      OUT_PREFIX: tweak-out-
+      OUT_LABEL: Tweak
+      # Semua input lewat env (bukan disisipkan ke skrip) supaya nggak bisa jadi injeksi perintah.
+      IN_SCRIPT: ${{ inputs.script }}
+      IN_SOURCE: ${{ inputs.source }}
+      IN_PARAMS: ${{ inputs.params }}
+      EVENT: ${{ github.event_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Tentukan script dan sumber .blend
+        run: |
+          set -eu
+          case "$BLENDER_VER" in 2.80|4.0.2) ;; *) echo "versi Blender hanya 2.80 atau 4.0.2"; exit 1;; esac
+          case "$NOTIFY_MODE" in render|relay|none) ;; *) echo "notify harus render, relay, atau none"; exit 1;; esac
+          if [ "$EVENT" = push ]; then
+            # script yang baru di-upload (kalau banyak sekaligus, dipakai yang pertama menurut abjad)
+            IN_SCRIPT=$(git diff --name-only --diff-filter=AM HEAD~1 HEAD -- 'tweaks/*.py' | sed 's|^tweaks/||' | sort | head -n 1)
+            [ -n "$IN_SCRIPT" ] || { echo "nggak ada script baru di tweaks/"; exit 1; }
+          fi
+          [[ "$IN_SCRIPT" =~ ^[A-Za-z0-9._-]+\.py$ ]] || { echo "nama script tidak valid (harus file .py di tweaks/)"; exit 1; }
+          [ -f "tweaks/$IN_SCRIPT" ] || { echo "tweaks/$IN_SCRIPT tidak ada di repo"; exit 1; }
+          [[ "$IN_PARAMS" =~ ^[A-Za-z0-9_=.\;\"\ -]*$ ]] || { echo "params hanya boleh huruf, angka, _ = . ; \" - dan spasi"; exit 1; }
+          if [ -z "$IN_SOURCE" ]; then
+            TAG=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 50 --json tagName,createdAt \
+              --jq '[.[] | select(.tagName | startswith("convert-out-"))] | sort_by(.createdAt) | reverse | .[0].tagName // ""')
+            [ -n "$TAG" ] || { echo "belum ada hasil konversi (release convert-out-*). Konversi model dulu."; exit 1; }
+          elif [[ "$IN_SOURCE" =~ ^[0-9]+$ ]]; then
+            TAG="convert-out-$IN_SOURCE"
+          elif [[ "$IN_SOURCE" =~ ^(convert|tweak)-out-[0-9]+$ ]]; then
+            TAG="$IN_SOURCE"
+          else
+            echo "source tidak valid"; exit 1
+          fi
+          echo "SCRIPT=$IN_SCRIPT" >> "$GITHUB_ENV"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "Script: tweaks/$IN_SCRIPT | sumber: $TAG"
+
+      - name: Notifikasi mulai
+        if: env.NOTIFY_MODE != 'none'
+        run: |
+          python3 render/notify.py message "Tweak dimulai di GitHub, script $SCRIPT pada $TAG (Blender $BLENDER_VER)..." || true
+
+      - name: Ambil .blend sumber
+        run: |
+          set -eu
+          mkdir -p src
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "*.blend" --dir src
+          ls -l src
+          [ "$(ls src/*.blend | wc -l)" = 1 ] || { echo "harus ada tepat satu .blend di release $TAG"; exit 1; }
+          echo "BLEND=$(ls src/*.blend)" >> "$GITHUB_ENV"
+
+      - name: Pasang dependensi sistem
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb libgl1 libglu1-mesa libxi6 libxrender1 libxxf86vm1 \
+            libxfixes3 libsm6 libx11-6 libxkbcommon0 libfreetype6 libegl1
+
+      - name: Cache Blender
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: blender-dist
+          key: blender-render-${{ inputs.blender || '2.80' }}   # kunci sama dengan convert.yml dan render.yml
+
+      - name: Unduh Blender
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          mkdir -p blender-dist
+          if [ "$BLENDER_VER" = "2.80" ]; then
+            URL=https://download.blender.org/release/Blender2.80/blender-2.80-linux-glibc217-x86_64.tar.bz2
+            curl -fsSL --retry 3 "$URL" | tar -xj -C blender-dist --strip-components=1
+          else
+            URL=https://download.blender.org/release/Blender4.0/blender-4.0.2-linux-x64.tar.xz
+            curl -fsSL --retry 3 "$URL" | tar -xJ -C blender-dist --strip-components=1
+          fi
+          ./blender-dist/blender --version | head -n 1
+
+      - name: Jalankan script di Blender
+        run: |
+          set -u
+          mkdir -p out
+          # Token tidak diteruskan ke Blender.
+          env -u BOT_TOKEN -u GH_TOKEN -u CHAT_ID \
+            xvfb-run -a ./blender-dist/blender -b --factory-startup --python-exit-code 1 \
+            --python render/tweak_job.py -- --blend "$BLEND" --script "tweaks/$SCRIPT" --out out --set "$IN_PARAMS" \
+            2>&1 | tee tweak.log | tail -n 3000
+          exit "${PIPESTATUS[0]}"
+
+      - name: Kirim hasil
+        if: always()
+        run: python3 render/convert_post.py out --log tweak.log

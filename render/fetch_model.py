@@ -36,6 +36,7 @@ class Fail(Exception):
     pass
 
 
+HDRI_EXTS = (".hdr", ".exr")    # link berisi HDRI (langit/lingkungan) dipasang ke World, bukan diimpor sebagai model
 IMG_EXTS = (".png", ".jpg", ".jpeg", ".tga", ".bmp", ".dds")
 MAX_IMG = 300
 
@@ -114,6 +115,10 @@ def sniff_ext(head):
         return ".fbx"
     if head.startswith(b"BLENDER"):
         return ".blend"
+    if head.startswith((b"#?RADIANCE", b"#?RGBE")):
+        return ".hdr"
+    if head.startswith(b"\x76\x2f\x31\x01"):
+        return ".exr"
     return ""
 
 
@@ -294,18 +299,30 @@ def multi(urls_text, in_dir, work_dir):
     if len(urls) > MAX_MODELS:
         raise Fail("maksimal %d link sekaligus (kamu kirim %d)" % (MAX_MODELS, len(urls)))
     if len(urls) == 1:
-        download(urls[0], in_dir)
+        got = download(urls[0], in_dir)
+        if Path(got).suffix.lower() in HDRI_EXTS:
+            raise Fail("link ini HDRI (%s), bukan model. Kirim bersama link model, misalnya: link model + link HDRI." % Path(got).name)
         return prepare(in_dir, work_dir)
     work = Path(work_dir)
     if work.exists():
         shutil.rmtree(work)
     work.mkdir(parents=True)
-    items, warnings, names, needs_dff = [], [], [], False
+    items, warnings, names, needs_dff, hdri = [], [], [], False, ""
     for i, url in enumerate(urls, 1):
         try:
             print("== link %d dari %d" % (i, len(urls)))
             sub_in = Path(in_dir) / str(i)
-            download(url, str(sub_in))
+            got = download(url, str(sub_in))
+            if Path(got).suffix.lower() in HDRI_EXTS:      # HDRI: dipasang ke World setelah model masuk
+                if hdri:
+                    warnings.append("Ada lebih dari satu HDRI, dipakai yang pertama: %s" % Path(hdri).name)
+                    continue
+                (work / "hdri").mkdir(exist_ok=True)
+                target = work / "hdri" / clean_name(Path(got).name)
+                shutil.copy2(got, target)
+                hdri = os.path.relpath(target, work)
+                print("HDRI: %s" % target.name)
+                continue
             plan = prepare(str(sub_in), str(work / str(i)))
         except Fail as exc:
             raise Fail("link ke-%d: %s" % (i, exc))
@@ -313,8 +330,11 @@ def multi(urls_text, in_dir, work_dir):
         names.append(plan["name"])
         needs_dff = needs_dff or plan["kind"] == "dff"
         warnings += ["[%s] %s" % (plan["name"], w) for w in plan.get("warnings", [])]
+    if not items:
+        raise Fail("semua link berisi HDRI, nggak ada modelnya. Tambahkan minimal satu link model.")
     name = clean_name("+".join(names), 60)
-    plan = {"kind": "multi", "items": items, "name": name, "main": ", ".join(names), "ext": "",
+    main_txt = ", ".join(names) + ((" + HDRI " + Path(hdri).name) if hdri else "")
+    plan = {"kind": "multi", "items": items, "name": name, "main": main_txt, "ext": "", "hdri": hdri,
             "needs_dff": needs_dff, "warnings": warnings}
     (work / "plan.json").write_text(json.dumps(plan, indent=1))
     print("rencana: gabung %d model -> %s.blend" % (len(items), name))

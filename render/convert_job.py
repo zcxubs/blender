@@ -386,6 +386,26 @@ def import_multi(plan, root, info):
     return ", ".join(sorted(set(importers)))
 
 
+def pasang_hdri(path):
+    """Environment Texture -> Background -> World Output; gambar HDRI dibungkus ke .blend supaya ikut terbawa ke HP."""
+    sc = bpy.context.scene
+    world = sc.world or bpy.data.worlds.new("World")
+    sc.world = world
+    world.use_nodes = True
+    nt = world.node_tree
+    out = next((n for n in nt.nodes if n.type == "OUTPUT_WORLD"), None) or nt.nodes.new("ShaderNodeOutputWorld")
+    bg = next((n for n in nt.nodes if n.type == "BACKGROUND"), None) or nt.nodes.new("ShaderNodeBackground")
+    for n in [n for n in nt.nodes if n.type == "TEX_ENVIRONMENT"]:
+        nt.nodes.remove(n)
+    env = nt.nodes.new("ShaderNodeTexEnvironment")
+    env.name = "HDRI"
+    env.image = bpy.data.images.load(path)
+    env.image.pack()
+    nt.links.new(env.outputs["Color"], bg.inputs["Color"])
+    nt.links.new(bg.outputs["Background"], out.inputs["Surface"])
+    log("HDRI terpasang di World:", os.path.basename(path), "%dx%d" % tuple(env.image.size))
+
+
 def main():
     opts = get_args()
     with open(opts["plan"]) as fh:
@@ -407,6 +427,11 @@ def main():
         else:
             info["importer"] = import_item(plan, root)
 
+        if plan.get("hdri"):
+            try:
+                pasang_hdri(os.path.join(root, plan["hdri"]))
+            except Exception as exc:
+                info["warnings"].append("HDRI gagal dipasang: %s" % exc)
         pack_everything()
         info["warnings"] += EXTRA_WARNINGS
         info["warnings"] += ["Tekstur tidak ikut terbungkus: %s" % p for p in unpacked_images()[:10]]

@@ -19,6 +19,10 @@ import notify  # noqa: E402
 KEEP_RELEASES = 3
 
 
+def LABEL():
+    return os.environ.get("OUT_LABEL", "Konversi")
+
+
 def mb(n):
     return "%.1f MB" % (n / 1048576.0)
 
@@ -38,19 +42,20 @@ def gh(*args):
 def publish_release(blend, info):
     """Simpan .blend sebagai asset Release dan pangkas yang lama. Mengembalikan URL halaman release atau ''."""
     repo, run = os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("GITHUB_RUN_ID", "0")
-    tag = "convert-out-%s" % run
+    prefix = os.environ.get("OUT_PREFIX", "convert-out-")   # tweak.yml pakai "tweak-out-" supaya nggak memangkas hasil konversi
+    tag = "%s%s" % (prefix, run)
     import zipfile
     zpath = Path(blend).with_suffix(".zip")      # salinan dalam zip: gampang diunduh/dibuka di HP
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.write(blend, Path(blend).name)
     res = gh("release", "create", tag, str(zpath), str(blend), "--repo", repo, "--prerelease", "--title", tag,
-             "--notes", "Hasil konversi %s (dihapus otomatis, disimpan %d terbaru)." % (info.get("name", ""), KEEP_RELEASES))
+             "--notes", "Hasil %s %s (dihapus otomatis, disimpan %d terbaru)." % (LABEL().lower(), info.get("name", ""), KEEP_RELEASES))
     if res.returncode != 0:
         print("gagal membuat release:", res.stderr.strip())
         return ""
     listing = gh("release", "list", "--repo", repo, "--limit", "50", "--json", "tagName,createdAt")
     try:
-        old = sorted((r for r in json.loads(listing.stdout) if r["tagName"].startswith("convert-out-")),
+        old = sorted((r for r in json.loads(listing.stdout) if r["tagName"].startswith(prefix)),
                      key=lambda r: r["createdAt"], reverse=True)[KEEP_RELEASES:]
         for r in old:
             gh("release", "delete", r["tagName"], "--repo", repo, "--cleanup-tag", "--yes")
@@ -60,7 +65,7 @@ def publish_release(blend, info):
 
 
 def build_caption(info):
-    parts = ["Konversi selesai: %s (%s)" % (info["name"], mb(info.get("size", 0))),
+    parts = ["%s selesai: %s (%s)" % (LABEL(), info["name"], mb(info.get("size", 0))),
              "Blender %s | %s | %d objek, %d poligon, %d material, %d gambar" % (
                  info.get("blender", "?"), info.get("importer", "?"), info.get("objects", 0), info.get("polys", 0),
                  info.get("materials", 0), info.get("images", 0))]
@@ -126,7 +131,7 @@ def main(argv):
         extra = tail(opt.get("--log", ""))
         if extra:
             reason += "\n" + extra
-    msg = "Konversi GAGAL: %s" % reason
+    msg = "%s GAGAL: %s" % (LABEL(), reason)
     for w in info.get("warnings", [])[:4]:
         msg += "\n! " + w
     msg += "\nLog lengkap: %s" % run_url
