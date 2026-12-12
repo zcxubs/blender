@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       url:
-        description: "Link unduh model (glb/fbx/obj/dae/zip/dff...). Kosongkan kalau pakai tag + asset"
+        description: "Link unduh model (glb/fbx/obj/dae/zip/dff...). Boleh banyak link, pisah dengan SPASI atau koma = digabung jadi satu .blend (maks 6). Kosongkan kalau pakai tag + asset"
         default: ""
       tag:
         description: "Tag release berisi file yang diunggah bot (kosong kalau pakai url)"
