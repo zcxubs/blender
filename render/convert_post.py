@@ -55,8 +55,8 @@ def publish_release(blend, info):
         return ""
     listing = gh("release", "list", "--repo", repo, "--limit", "50", "--json", "tagName,createdAt")
     try:
-        old = sorted((r for r in json.loads(listing.stdout) if r["tagName"].startswith(prefix)),
-                     key=lambda r: r["createdAt"], reverse=True)[KEEP_RELEASES:]
+        old = sorted((r for r in json.loads(listing.stdout) if r["tagName"].startswith(prefix) and r["tagName"][len(prefix):].isdigit()),
+                     key=lambda r: int(r["tagName"][len(prefix):] or 0), reverse=True)[KEEP_RELEASES:]
         for r in old:
             gh("release", "delete", r["tagName"], "--repo", repo, "--cleanup-tag", "--yes")
     except ValueError:

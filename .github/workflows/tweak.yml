@@ -69,8 +69,9 @@ jobs:
           [ -f "tweaks/$IN_SCRIPT" ] || { echo "tweaks/$IN_SCRIPT tidak ada di repo"; exit 1; }
           [[ "$IN_PARAMS" =~ ^[A-Za-z0-9_=.\;\"\ -]*$ ]] || { echo "params hanya boleh huruf, angka, _ = . ; \" - dan spasi"; exit 1; }
           if [ -z "$IN_SOURCE" ]; then
-            TAG=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 50 --json tagName,createdAt \
-              --jq '[.[] | select(.tagName | startswith("convert-out-"))] | sort_by(.createdAt) | reverse | .[0].tagName // ""')
+            # terbaru = nomor run terbesar di nama tag (createdAt release sama untuk semua tag, jadi nggak bisa dipakai)
+            TAG=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 50 --json tagName \
+              --jq '[.[] | select(.tagName | test("^convert-out-[0-9]+$"))] | sort_by(.tagName | ltrimstr("convert-out-") | tonumber) | last | .tagName // ""')
             [ -n "$TAG" ] || { echo "belum ada hasil konversi (release convert-out-*). Konversi model dulu."; exit 1; }
           elif [[ "$IN_SOURCE" =~ ^[0-9]+$ ]]; then
             TAG="convert-out-$IN_SOURCE"
