@@ -2,7 +2,7 @@ name: Tweak Blend (pasang script .py)
 
 # Pasang script tweak (.py) ke file .blend hasil konversi, lalu kirim .blend barunya.
 # Cara pakai: upload file .py ke folder tweaks/ di repo ini (Add file > Upload files, lalu Commit) -> workflow jalan sendiri
-# memakai .blend hasil konversi TERAKHIR. Atau jalankan manual (Run workflow) untuk memilih script dan sumber .blend.
+# memakai .blend hasil konversi TERAKHIR. Hasilnya ada di Release (link di ringkasan run); Telegram tidak dipakai kecuali notify diubah. Atau jalankan manual (Run workflow) untuk memilih script dan sumber .blend.
 on:
   push:
     paths:
@@ -22,8 +22,8 @@ on:
         description: "Versi Blender: 2.80 atau 4.0.2 (samakan dengan Blender di HP)"
         default: "2.80"
       notify:
-        description: "Kirim hasil lewat bot: render (agent Termux), relay (bot GitHub), none (cuma simpan di Release)"
-        default: "render"
+        description: "Kirim hasil lewat Telegram: none (default, cuma simpan di Release), render (agent Termux), relay (bot GitHub)"
+        default: "none"
 
 concurrency:
   group: tweak-${{ github.ref }}
@@ -38,7 +38,7 @@ jobs:
     timeout-minutes: 60
     env:
       BLENDER_VER: ${{ inputs.blender || '2.80' }}
-      NOTIFY_MODE: ${{ inputs.notify || 'render' }}
+      NOTIFY_MODE: ${{ inputs.notify || 'none' }}
       BOT_TOKEN: ${{ (inputs.notify == 'relay' && secrets.RELAY_BOT_TOKEN) || secrets.RENDER_BOT_TOKEN }}
       CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
       GH_TOKEN: ${{ github.token }}

@@ -148,7 +148,7 @@ Pesan `Ukuran terbesar ~N unit` membantu kalau modelnya kegedean atau kekecilan 
 
 **HDRI saat konversi:** kirim link model dan link HDRI (`.hdr` / `.exr`) sekaligus ke bot (spasi atau baris baru). Link yang isinya HDRI otomatis dipasang di World (gambarnya ikut terbungkus di .blend), sisanya diimpor sebagai model. Minimal satu link harus model.
 
-**Script tweak:** upload file `.py` ke folder `tweaks/` di repo ini (Add file > Upload files > Commit). Workflow **Tweak Blend** jalan sendiri, memasang script itu ke .blend hasil konversi terakhir, lalu mengirim .blend baru (`<nama>_tweak.blend`) ke Telegram dan menyimpannya di Release `tweak-out-<run>`.
+**Script tweak:** upload file `.py` ke folder `tweaks/` di repo ini (Add file > Upload files > Commit). Workflow **Tweak Blend** jalan sendiri, memasang script itu ke .blend hasil konversi terakhir, lalu menyimpan .blend baru (`<nama>_tweak.blend`) di Release `tweak-out-<run>` (link ada di ringkasan run). Telegram tidak dipakai kecuali `notify` diubah.
 Mau pilih script atau sumber .blend sendiri: Actions > Tweak Blend > Run workflow (`script`, `source`, `params` untuk menimpa nilai seperti `HDRI_STRENGTH=0.8;KAMERA_SUDUT=-40`).
 Script yang sudah ada: `tweak_nissan_parkiran.py`, `tweak_nissan_garasi.py`, `tweak_scene.py`.
 
