@@ -52,6 +52,11 @@ LANTAI_WARNA = 0.05                 # makin kecil makin hitam
 LANTAI_ROUGHNESS = 0.12             # makin kecil makin mengkilap
 DINDING_WARNA = 0.45                # putih bawaan garasi terlalu terang dan datar; 1.0 = tidak diubah
 
+KAMERA_FSTOP = 4.0                  # blur latar (depth of field), fokus otomatis ke mobil. Makin kecil makin blur. None = mati
+EFEK_GLOW = 0.5                     # cahaya menyebar di highlight (0 = mati, 1 = kuat)
+EFEK_LENSA = 0.4                    # distorsi dan pinggiran warna (chromatic aberration) tipis ala lensa asli (0 = mati)
+EFEK_VIGNET = 0.3                   # pinggiran foto lebih gelap (0 = mati)
+
 STUDIO_LAMPU = True                 # tambah softbox studio (pantulan panjang di bodi mobil)
 STUDIO_KUAT = 1.0                   # pengali kekuatan softbox
 
@@ -626,6 +631,86 @@ def tambah_lampu(info):
     log("STUDIO : 3 softbox (atas + 2 strip samping), kuat x%.2f" % STUDIO_KUAT)
 
 
+def efek_kamera(info):
+    """Depth of field (fokus ke mobil) dan compositor ringan: glow, lensa, vignette."""
+    sc = bpy.context.scene
+    cam = sc.camera
+    if cam is not None and info is not None:
+        try:
+            dof = cam.data.dof
+            if KAMERA_FSTOP:
+                fokus = info["c"] + info["d"] * 0.8 + Vector((0, 0, 0.4))    # sedikit ke arah hidung
+                dof.use_dof = True
+                dof.focus_object = None
+                dof.focus_distance = (fokus - cam.location).length
+                dof.aperture_fstop = KAMERA_FSTOP
+                log("DOF    : fokus %.1f m, f/%.1f" % (dof.focus_distance, KAMERA_FSTOP))
+            else:
+                dof.use_dof = False
+        except Exception as e:
+            log("DOF gagal diatur: %s" % e)
+    try:
+        sc.use_nodes = True
+        nt = getattr(sc, "node_tree", None)
+        if nt is None:
+            log("EFEK   : compositor tidak didukung di Blender versi ini lewat script, dilewati (DoF tetap jalan)")
+            return
+        for n in [n for n in nt.nodes if n.name.startswith("TW_")]:
+            nt.nodes.remove(n)
+        rl = next((n for n in nt.nodes if n.type == "R_LAYERS"), None) or nt.nodes.new("CompositorNodeRLayers")
+        comp = next((n for n in nt.nodes if n.type == "COMPOSITE"), None) or nt.nodes.new("CompositorNodeComposite")
+        for l in list(comp.inputs["Image"].links):
+            nt.links.remove(l)
+        arus = rl.outputs["Image"]
+        x = rl.location.x + 250
+
+        def tambah(tipe, nama):
+            nonlocal x
+            nd = nt.nodes.new(tipe)
+            nd.name = nama
+            nd.location = (x, rl.location.y)
+            x += 250
+            return nd
+
+        if EFEK_GLOW > 0:
+            g = tambah("CompositorNodeGlare", "TW_Glow")
+            g.glare_type = "FOG_GLOW"
+            g.quality = "MEDIUM"
+            g.threshold = 1.0
+            g.size = 7
+            g.mix = -1.0 + (1.0 - min(1.0, EFEK_GLOW))      # -1 = hanya gambar asli, 0 = seimbang
+            g.mix = -0.9 + 0.9 * min(1.0, EFEK_GLOW)
+            nt.links.new(arus, g.inputs["Image"])
+            arus = g.outputs["Image"]
+        if EFEK_LENSA > 0:
+            ld = tambah("CompositorNodeLensdist", "TW_Lensa")
+            ld.inputs["Distort"].default_value = -0.012 * EFEK_LENSA
+            ld.inputs["Dispersion"].default_value = 0.02 * EFEK_LENSA
+            nt.links.new(arus, ld.inputs["Image"])
+            arus = ld.outputs["Image"]
+        if EFEK_VIGNET > 0:
+            m = tambah("CompositorNodeEllipseMask", "TW_VigMask")
+            m.x, m.y, m.width, m.height = 0.5, 0.5, 0.95, 0.85
+            b = tambah("CompositorNodeBlur", "TW_VigBlur")
+            b.filter_type = "GAUSS"
+            b.use_relative = True
+            b.factor_x = 25
+            b.factor_y = 25
+            nt.links.new(m.outputs["Mask"], b.inputs["Image"])
+            mx = tambah("CompositorNodeMixRGB", "TW_VigMix")
+            mx.blend_type = "MULTIPLY"
+            mx.inputs["Fac"].default_value = min(1.0, EFEK_VIGNET)
+            nt.links.new(arus, mx.inputs[1])
+            nt.links.new(b.outputs["Image"], mx.inputs[2])
+            arus = mx.outputs["Image"]
+        comp.location = (x, rl.location.y)
+        nt.links.new(arus, comp.inputs["Image"])
+        sc.render.use_compositing = True
+        log("EFEK   : glow %.1f, lensa %.1f, vignette %.1f (compositor)" % (EFEK_GLOW, EFEK_LENSA, EFEK_VIGNET))
+    except Exception as e:
+        log("EFEK compositor gagal: %s" % e)
+
+
 def atur_tampilan():
     sc = bpy.context.scene
     vs = sc.view_settings
@@ -674,6 +759,7 @@ def main():
         except Exception as e:
             log("%s gagal: %s" % (fn.__name__, e))
     atur_tampilan()
+    efek_kamera(info)
     try:
         tweak_dunia(info)
     except Exception as e:
