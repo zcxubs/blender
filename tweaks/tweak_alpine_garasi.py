@@ -35,7 +35,8 @@ KACA_GELAP = 0.7                    # makin kecil makin gelap (0.7 = bening kehi
 
 HDRI_PATH = ""                      # kosong = pakai HDRI yang sudah terpasang di World
 HDRI_ROTASI_Z = "auto"              # "auto" = cari cahaya terang di HDRI dan putar otomatis; atau derajat (0, 90, 180, 270)
-HDRI_STRENGTH = None                # None = otomatis (0.1 kalau HDRI_TEMBUS, 1.0 kalau tidak). Terlalu terang? turunkan; kurang terang? naikkan
+HDRI_STRENGTH = None                # None = otomatis: kecerahan HDRI diratakan ke HDRI_TERANG (jadi tidak tergantung HDRI apa yang dipakai). Angka = paksa manual
+HDRI_TERANG = 0.12                  # target terang cahaya HDRI (kalau HDRI_STRENGTH None). Terlalu terang? turunkan; kurang terang? naikkan
 HDRI_TEMBUS = True                  # True = tembok garasi tidak menghalangi cahaya/pantulan HDRI. False = garasi tertutup, hanya lampu garasi
 LAMPU_GARASI = 1.0                  # kekuatan lampu panjang di langit-langit garasi (1.0 = bawaan model)
 MATAHARI_SUDUT = 50                 # cahaya terkuat HDRI dari arah kamera (derajat). 0 = di belakang kamera, 90 = dari samping
@@ -44,11 +45,20 @@ MATAHARI_ELEVASI = 35
 MATAHARI_ARAH = 200
 EXPOSURE = None                     # misal 0.3; None = jangan diubah
 FILMIC = True                       # warna sinematik (kalau ada di versi Blender-mu)
+KONTRAS = 0.6                       # 0 = datar, 1 = kontras kuat (kurva S, supaya hitam tidak pucat)
+
+LANTAI_GELAP = True                 # lantai beton poles gelap dan mengkilap (mobil terpantul, kontras naik)
+LANTAI_WARNA = 0.05                 # makin kecil makin hitam
+LANTAI_ROUGHNESS = 0.12             # makin kecil makin mengkilap
+DINDING_WARNA = 0.45                # putih bawaan garasi terlalu terang dan datar; 1.0 = tidak diubah
+
+STUDIO_LAMPU = True                 # tambah softbox studio (pantulan panjang di bodi mobil)
+STUDIO_KUAT = 1.0                   # pengali kekuatan softbox
 
 KAMERA_ATUR = True
-KAMERA_JARAK = 6.0                  # meter dari mobil (otomatis dipendekkan kalau ada tembok)
+KAMERA_JARAK = 7.5                  # meter dari mobil (otomatis dipendekkan kalau ada tembok)
 KAMERA_SUDUT = -40                  # derajat dari hidung mobil (0 = depan lurus, 90 = samping)
-KAMERA_TINGGI = 0.9                 # meter di atas lantai
+KAMERA_TINGGI = 0.75                # meter di atas lantai
 KAMERA_LENSA = 50                   # mm
 RENDER_CYCLES = True
 SAMPLES = 128                       # None = jangan diubah
@@ -332,6 +342,25 @@ def cari_matahari(img):
         return None
 
 
+def hdri_rata(img):
+    """Rata-rata terang HDRI (nilai ekstrem dipotong di 10 supaya lampu kecil tidak mendominasi). None kalau gagal."""
+    try:
+        import numpy
+        W, H = img.size
+        px = img.pixels
+        total, n = 0.0, 0
+        for y in range(2, H, 8):
+            baris = numpy.array(px[y * W * 4:(y + 1) * W * 4], dtype="float32").reshape(W, 4)[::4]
+            lum = baris[:, 0] * 0.2126 + baris[:, 1] * 0.7152 + baris[:, 2] * 0.0722
+            w = math.cos(((y + 0.5) / H - 0.5) * math.pi)       # baris dekat kutub lebih sempit
+            total += float(numpy.minimum(lum, 10.0).sum()) * w
+            n += len(lum) * w
+        return total / n if n else None
+    except Exception as e:
+        log("HDRI: gagal hitung rata-rata terang (%s)" % e)
+        return None
+
+
 def terhalang(bvhs, asal, arah):
     for o, t, inv in bvhs:
         h = t.ray_cast(inv @ asal, (inv.to_3x3() @ arah).normalized())
@@ -427,7 +456,15 @@ def tweak_dunia(info):
             mp.inputs["Rotation"].default_value = rot
         else:
             mp.rotation = rot
-        kuat = (0.1 if HDRI_TEMBUS else 1.0) if HDRI_STRENGTH is None else HDRI_STRENGTH
+        if HDRI_STRENGTH is None:
+            rata = hdri_rata(env.image)
+            if rata and rata > 0:
+                kuat = round(max(0.02, min(3.0, HDRI_TERANG / rata)), 3)
+                log("HDRI  : rata-rata terang %.3f, strength diatur ke %s (target %s)" % (rata, kuat, HDRI_TERANG))
+            else:
+                kuat = 0.1
+        else:
+            kuat = HDRI_STRENGTH
         target.inputs["Strength"].default_value = kuat
         log("DUNIA : %s, rotasi Z %d derajat, strength %s" % (asal, math.degrees(rot_z) % 360, kuat))
     else:
@@ -501,12 +538,117 @@ def tweak_kamera(info):
             log("RENDER : Cycles, samples %s, denoise nyala" % SAMPLES)
         except Exception as e:
             log("RENDER gagal diatur: %s" % e)
+
+
+def tweak_garasi_mat(info):
+    """Lantai jadi beton poles gelap, dinding sedikit digelapkan (garasi bawaan putih polos dan datar)."""
+    if info is None:
+        return
+    lantai = info["lantai"]
+    mat_dinding = bpy.data.materials.get("Basic_White")
+    if mat_dinding is not None and principled(mat_dinding) is not None:
+        b = principled(mat_dinding)
+        if "tw_warna" not in mat_dinding:
+            mat_dinding["tw_warna"] = list(b.inputs["Base Color"].default_value)[:3]
+        if not b.inputs["Base Color"].is_linked:
+            a = mat_dinding["tw_warna"]
+            k = DINDING_WARNA
+            b.inputs["Base Color"].default_value = (a[0] * k, a[1] * k, a[2] * k, 1.0)
+            log("DINDING: terang x%.2f" % k)
+    if not LANTAI_GELAP:
+        return
+    mat = bpy.data.materials.get("TW_Lantai")
+    if mat is None:
+        mat = bpy.data.materials.new("TW_Lantai")
+        mat.use_nodes = True
+    b = principled(mat)
+    b.inputs["Base Color"].default_value = (LANTAI_WARNA, LANTAI_WARNA, LANTAI_WARNA * 1.05, 1.0)
+    set_in(b, ["Metallic"], 0.0)
+    set_in(b, ["Roughness"], LANTAI_ROUGHNESS)
+    set_in(b, ["Specular", "Specular IOR Level"], 0.6)
+    n = 0
+    for o in objs_koleksi(GARASI_KOLEKSI, "MESH"):
+        me = o.data
+        if me.users > 1:
+            me = o.data = me.copy()
+        idx = None
+        for i, sl in enumerate(o.material_slots):
+            if sl.material == mat:
+                idx = i
+        if idx is None:
+            me.materials.append(mat)
+            idx = len(me.materials) - 1
+        mw = o.matrix_world
+        nm = mw.to_3x3().inverted().transposed()
+        for p in me.polygons:
+            c = mw @ p.center
+            nz = (nm @ p.normal).normalized().z
+            if nz > 0.95 and c.z < lantai + 0.08:
+                if p.material_index != idx:
+                    p.material_index = idx
+                n += 1
+    log("LANTAI : %d poligon jadi beton poles gelap (warna %.2f, roughness %.2f)" % (n, LANTAI_WARNA, LANTAI_ROUGHNESS))
+
+
+def tambah_lampu(info):
+    """Softbox studio: satu besar di atas mobil dan dua strip di samping (bahan pantulan panjang di cat)."""
+    for o in [o for o in bpy.data.objects if o.name.startswith("TW_Softbox")]:
+        bpy.data.objects.remove(o, do_unlink=True)
+    if not STUDIO_LAMPU or info is None:
+        return
+    d = info["d"]
+    s = Vector((-d.y, d.x, 0))
+    c = info["c"]
+    lantai = info["lantai"]
+    daftar = [
+        ("TW_Softbox_atas", c + Vector((0, 0, 3.0)), (3.5, 2.4), 700.0, "atas"),
+        ("TW_Softbox_kiri", c + s * 2.9 + d * 0.3 + Vector((0, 0, 0.9)), (3.0, 0.7), 450.0, "samping"),
+        ("TW_Softbox_kanan", c - s * 2.9 - d * 0.3 + Vector((0, 0, 0.9)), (3.0, 0.7), 450.0, "samping"),
+    ]
+    for nama, pos, (lebar, tinggi), watt, _t in daftar:
+        ld = bpy.data.lights.new(nama, "AREA")
+        ld.shape = "RECTANGLE"
+        ld.size = lebar
+        ld.size_y = tinggi
+        ld.energy = watt * STUDIO_KUAT
+        ld.color = (1.0, 0.98, 0.95)
+        o = bpy.data.objects.new(nama, ld)
+        bpy.context.scene.collection.objects.link(o)
+        o.location = pos
+        target = Vector((c.x, c.y, lantai + 0.5))
+        o.rotation_euler = (target - pos).to_track_quat("-Z", "Y").to_euler()
+        for attr in ("visible_camera",):
+            if hasattr(o, attr):
+                setattr(o, attr, False)
+        cv = getattr(o, "cycles_visibility", None)
+        if cv is not None:
+            cv.camera = False
+    log("STUDIO : 3 softbox (atas + 2 strip samping), kuat x%.2f" % STUDIO_KUAT)
+
+
+def atur_tampilan():
+    sc = bpy.context.scene
+    vs = sc.view_settings
     if FILMIC:
         try:
-            sc.view_settings.view_transform = "Filmic"
+            vs.view_transform = "Filmic"
             log("WARNA  : Filmic")
         except Exception:
             pass
+    # kontras: kurva S pada kurva warna gabungan (jalan di semua versi), hitam tidak lagi pucat
+    try:
+        vs.use_curve_mapping = True
+        cm = vs.curve_mapping
+        kurva = cm.curves[3]
+        while len(kurva.points) > 2:
+            kurva.points.remove(kurva.points[1])
+        k = max(0.0, min(1.0, KONTRAS)) * 0.12
+        kurva.points.new(0.25, 0.25 - k)
+        kurva.points.new(0.75, 0.75 + k)
+        cm.update()
+        log("KONTRAS: kurva S %.2f" % KONTRAS)
+    except Exception as e:
+        log("KONTRAS gagal diatur: %s" % e)
 
 
 def main():
@@ -526,6 +668,12 @@ def main():
     except Exception as e:
         log("GARASI gagal: %s" % e)
     tweak_kamera(info)
+    for fn in (tweak_garasi_mat, tambah_lampu):
+        try:
+            fn(info)
+        except Exception as e:
+            log("%s gagal: %s" % (fn.__name__, e))
+    atur_tampilan()
     try:
         tweak_dunia(info)
     except Exception as e:
