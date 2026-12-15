@@ -150,7 +150,7 @@ Pesan `Ukuran terbesar ~N unit` membantu kalau modelnya kegedean atau kekecilan 
 
 **Script tweak:** upload file `.py` ke folder `tweaks/` di repo ini (Add file > Upload files > Commit). Workflow **Tweak Blend** jalan sendiri, memasang script itu ke .blend hasil konversi terakhir, lalu menyimpan .blend baru (`<nama>_tweak.blend`) di Release `tweak-out-<run>` (link ada di ringkasan run). Telegram tidak dipakai kecuali `notify` diubah.
 Mau pilih script atau sumber .blend sendiri: Actions > Tweak Blend > Run workflow (`script`, `source`, `params` untuk menimpa nilai seperti `HDRI_STRENGTH=0.8;KAMERA_SUDUT=-40`).
-Script yang sudah ada: `tweak_nissan_parkiran.py`, `tweak_nissan_garasi.py`, `tweak_scene.py`.
+Script yang sudah ada: `tweak_nissan_parkiran.py`, `tweak_nissan_garasi.py`, `tweak_alpine_garasi.py`, `tweak_scene.py`.
 
 ## Minta AI bikinin kode (`/ai`)
 
