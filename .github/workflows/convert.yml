@@ -128,7 +128,18 @@ jobs:
           old = "if 'extra_vert_color' in geom.extensions:"
           new = "if geom.extensions.get('extra_vert_color') is not None:"
           assert s.count(old) == 1, "baris DragonFF berubah, tambalan perlu disesuaikan"
-          open(p, "w", encoding="utf-8").write(s.replace(old, new))
+          s = s.replace(old, new)
+          # Tambalan 2: beberapa .dff (misal bangunan peta) menyimpan material per segitiga serba 0 di blok
+          # utama, padahal pembagian material yang benar ada di blok Bin Mesh. Akibatnya semua dinding,
+          # lantai, dan atap kebungkus satu tekstur. Pakai Bin Mesh kalau blok utama cuma punya 1 material.
+          old2 = "if (dff_importer.use_mat_split or not geom.triangles) and 'mat_split' in geom.extensions:"
+          new2 = ("if (dff_importer.use_mat_split or not geom.triangles or "
+                  "(len(set(t.material for t in geom.triangles)) <= 1 and "
+                  "len(set(t.material for t in geom.extensions.get('mat_split', ()))) > 1)) "
+                  "and geom.extensions.get('mat_split'):")
+          assert s.count(old2) == 1, "baris DragonFF (mat_split) berubah, tambalan perlu disesuaikan"
+          s = s.replace(old2, new2)
+          open(p, "w", encoding="utf-8").write(s)
           print("tambalan DragonFF dipasang")
           PYEOF
 
