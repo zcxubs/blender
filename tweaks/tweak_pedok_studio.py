@@ -15,13 +15,20 @@ from mathutils import Vector
 # ===== PENGATURAN (ubah angka di sini, lalu Run lagi) =====
 MOTOR_KOLEKSI = "pedok"             # sebagian nama collection motor
 PETA_KOLEKSI = "gta3_img"           # sebagian nama collection peta
-PETA = "sembunyi"                   # "sembunyi" = peta tidak dirender, "tampil" = dibiarkan apa adanya
+PETA = "bengkel"                    # "bengkel" = motor ditaruh di dalam bengkel (peta twoplayer), "sembunyi" = lantai studio saja,
+                                    # "tampil" = peta dibiarkan apa adanya
+PETA_UTAMA = "twoplayer"            # nama objek bangunan bengkel (objek peta lain yang bertumpuk disembunyikan)
+BENGKEL_TERANG = 1.0                # pengali terang HDRI di dalam bengkel (atap/tembok tidak menghalangi cahaya HDRI)
 MOTOR_TENGAH = True                 # True = motor digeser ke tengah (0,0) dan ban napak z = 0
 
 CAT_WARNA = "asli"                  # "asli" = pakai warna cat bawaan model; atau misal (0.6, 0.02, 0.02)
 CAT_ROUGHNESS = 0.22                # cat bodi (tangki, rangka)
 CAT_PERNIS = 1.0                    # lapisan pernis cat
-LOGAM_ROUGHNESS = 0.28              # besi/chrome/knalpot
+LOGAM_ROUGHNESS = 0.38              # besi/chrome/knalpot (makin besar makin tidak silau)
+RANGKA_WARNA = (0.012, 0.012, 0.014)  # rangka motor: hitam powder coat; atau "asli" kalau mau chrome
+RANGKA_ROUGHNESS = 0.38
+MESIN_WARNA = (0.30, 0.31, 0.33)    # blok mesin, CVT, radiator: aluminium cor abu-abu doff
+MESIN_ROUGHNESS = 0.62
 KARET_ROUGHNESS = 0.7               # ban, jok
 KACA_GELAP = 0.9                    # makin kecil makin gelap
 
@@ -42,7 +49,7 @@ STUDIO_KUAT = 1.0
 
 KAMERA_ATUR = True
 KAMERA_JARAK = 4.3                  # meter dari motor
-KAMERA_SUDUT = -38                  # derajat dari hidung motor (0 = depan lurus, 90 = samping)
+KAMERA_SUDUT = 40                   # derajat dari hidung motor (0 = depan lurus, 90 = samping)
 KAMERA_TINGGI = 0.85                # meter di atas lantai
 KAMERA_LENSA = 70                   # mm
 KAMERA_FSTOP = 2.8                  # blur latar (0 = mati)
@@ -106,6 +113,65 @@ def pusat_objek(o):
 
 
 # ---------- 1. motor ----------
+def bvh_peta():
+    """BVH bangunan bengkel (untuk cari tempat kosong dan cek kamera menabrak tembok)."""
+    try:
+        from mathutils.bvhtree import BVHTree
+    except Exception:
+        return None, None
+    objs = [o for o in koleksi_objs(PETA_KOLEKSI) if o.type == "MESH"]
+    if not objs:
+        return None, None
+    utama = next((o for o in objs if PETA_UTAMA.lower() in o.name.lower()), None) or max(objs, key=lambda o: len(o.data.polygons))
+    dg = bpy.context.evaluated_depsgraph_get()
+    inv = utama.matrix_world.inverted()
+    t = BVHTree.FromObject(utama, dg)
+    return utama, (t, utama.matrix_world, inv)
+
+
+def sinar(b, asal, arah):
+    t, mw, inv = b
+    h = t.ray_cast(inv @ asal, (inv.to_3x3() @ arah).normalized())
+    if h[0] is None:
+        return None
+    w = mw @ h[0]
+    return w, (w - asal).length
+
+
+def cari_tempat(utama, b):
+    """Titik di dalam bengkel yang paling lega: ada lantai, ada atap >= 2.2 m di atasnya, jauh dari tembok."""
+    lo, hi = bbox_dunia([utama])
+    terbaik = None
+    x = lo.x + 0.5
+    while x < hi.x - 0.5:
+        y = lo.y + 0.5
+        while y < hi.y - 0.5:
+            # semua tabrakan ke bawah dari atas bangunan
+            zs = []
+            p = Vector((x, y, hi.z + 1.0))
+            for _ in range(8):
+                r = sinar(b, p, Vector((0, 0, -1)))
+                if r is None:
+                    break
+                zs.append(r[0].z)
+                p = Vector((x, y, r[0].z - 0.02))
+            zs.sort()
+            if len(zs) >= 2 and zs[1] - zs[0] >= 2.2:
+                lantai = zs[0]
+                p0 = Vector((x, y, lantai + 0.7))
+                jarak = 6.0
+                for k in range(16):
+                    a = k * math.pi / 8
+                    r = sinar(b, p0, Vector((math.cos(a), math.sin(a), 0)))
+                    if r is not None:
+                        jarak = min(jarak, r[1])
+                if terbaik is None or jarak > terbaik[0] + 0.05:
+                    terbaik = (jarak, x, y, lantai)
+            y += 0.5
+        x += 0.5
+    return terbaik
+
+
 def siapkan_motor():
     sc = bpy.context.scene
     sembunyikan_kasar()
@@ -114,6 +180,18 @@ def siapkan_motor():
         log("MOTOR : collection '%s' tidak ketemu" % MOTOR_KOLEKSI)
         return None
     bpy.context.view_layer.update()
+    tujuan = Vector((0.0, 0.0, 0.0))
+    if PETA == "bengkel":
+        utama, b = bvh_peta()
+        if b is not None:
+            t = cari_tempat(utama, b)
+            if t is not None:
+                tujuan = Vector((t[1], t[2], t[3]))
+                log("TEMPAT : bengkel '%s', spot lega di (%.1f, %.1f), lantai z %.2f, jarak ke tembok %.1f m" % (utama.name, t[1], t[2], t[3], t[0]))
+            else:
+                log("TEMPAT : spot di dalam bengkel tidak ketemu, motor ditaruh di titik 0,0 lantai studio")
+        else:
+            log("TEMPAT : peta '%s' tidak ada, motor ditaruh di titik 0,0 lantai studio" % PETA_KOLEKSI)
     if MOTOR_TENGAH:
         akar = []
         for o in koleksi_objs(MOTOR_KOLEKSI):
@@ -125,9 +203,9 @@ def siapkan_motor():
         ban = [o for o in motor if o.name.lower().startswith(("wheel_front", "wheel_rear", "banblkg", "bndpn"))]
         z_ban = min(titik_rendah(o) for o in ban) if ban else bbox_dunia(motor)[0].z
         lo, hi = bbox_dunia(motor)
-        dx = -(lo.x + hi.x) / 2.0
-        dy = -(lo.y + hi.y) / 2.0
-        dz = -z_ban
+        dx = tujuan.x - (lo.x + hi.x) / 2.0
+        dy = tujuan.y - (lo.y + hi.y) / 2.0
+        dz = tujuan.z - z_ban
         for r in akar:
             r.location = r.location + Vector((dx, dy, dz))
         bpy.context.view_layer.update()
@@ -163,6 +241,19 @@ def sembunyikan_kasar():
         log("MOTOR : %d mesh kasar (LOD/tabrakan GTA) disembunyikan" % n)
 
 
+def tembus(o, ya):
+    """Atap/tembok tidak menghalangi cahaya HDRI dan pantulan (kamera tetap melihatnya)."""
+    try:
+        if hasattr(o, "visible_shadow"):
+            o.visible_shadow = not ya
+            o.visible_glossy = not ya
+        else:
+            o.cycles_visibility.shadow = not ya
+            o.cycles_visibility.glossy = not ya
+    except Exception:
+        pass
+
+
 def atur_peta():
     objs = koleksi_objs(PETA_KOLEKSI)
     if not objs:
@@ -170,6 +261,12 @@ def atur_peta():
     sembunyi = PETA == "sembunyi"
     for o in objs:
         o.hide_render = sembunyi
+        if PETA == "bengkel" and PETA_UTAMA.lower() not in o.name.lower():
+            o.hide_render = True
+        if PETA == "bengkel" and o.type == "MESH" and PETA_UTAMA.lower() in o.name.lower():
+            tembus(o, True)
+        elif o.type == "MESH":
+            tembus(o, False)
     for nm in ("Cube", "Light"):
         o = bpy.data.objects.get(nm)
         if o is not None:
@@ -177,7 +274,7 @@ def atur_peta():
     for o in bpy.data.objects:
         if o.name.startswith("2dfx_light") or o.name.startswith("Omni"):
             o.hide_render = True
-    log("PETA   : %s (%d objek %s)" % (PETA, len(objs), "disembunyikan saat render" if sembunyi else "dibiarkan"))
+    log("PETA   : %s (%d objek)" % (PETA, len(objs)))
 
 
 # ---------- 2. material ----------
@@ -239,8 +336,16 @@ def tweak_material():
             m["tw_tipe"] = klasifikasi(m, b)
             bc = b.inputs["Base Color"]
             m["tw_warna"] = [bc.default_value[0], bc.default_value[1], bc.default_value[2]]
+        nmk = m.name.lower()
+        if nmk.startswith("rangka") and RANGKA_WARNA != "asli":
+            m["tw_tipe"] = "RANGKA"
+        elif nmk.startswith(("mesin", "cvt", "pbcvt", "radiator", "magnet")):
+            m["tw_tipe"] = "MESIN"
         tipe = m["tw_tipe"]
         asli = tuple(m["tw_warna"])
+        if tipe in ("RANGKA", "MESIN"):
+            for l in list(b.inputs["Base Color"].links):
+                m.node_tree.links.remove(l)
         # tekstur yang hilang -> putuskan, pakai warna pengganti
         bc = b.inputs["Base Color"]
         for l in list(bc.links):
@@ -257,12 +362,16 @@ def tweak_material():
                     bc.default_value = (0.55, 0.02, 0.02, 1.0)       # merah kalau warna bawaan hitam/putih polos
                 else:
                     bc.default_value = (asli[0], asli[1], asli[2], 1.0)
+            elif tipe == "RANGKA":
+                bc.default_value = (RANGKA_WARNA[0], RANGKA_WARNA[1], RANGKA_WARNA[2], 1.0)
+            elif tipe == "MESIN":
+                bc.default_value = (MESIN_WARNA[0], MESIN_WARNA[1], MESIN_WARNA[2], 1.0)
             elif tipe == "KARET":
                 bc.default_value = (0.02, 0.02, 0.02, 1.0)
             elif tipe == "JOK":
                 bc.default_value = (0.03, 0.03, 0.035, 1.0)
             elif tipe == "CHROME":
-                bc.default_value = (0.8, 0.8, 0.82, 1.0)
+                bc.default_value = (0.62, 0.63, 0.65, 1.0)
             elif tipe == "LOGAM":
                 bc.default_value = (max(asli[0], 0.35), max(asli[1], 0.35), max(asli[2], 0.38), 1.0) if gelap else (asli[0], asli[1], asli[2], 1.0)
             elif tipe == "KACA":
@@ -275,9 +384,17 @@ def tweak_material():
             set_in(b, ["Roughness"], CAT_ROUGHNESS)
             set_in(b, ["Clearcoat", "Coat Weight"], CAT_PERNIS)
             set_in(b, ["Clearcoat Roughness", "Coat Roughness"], 0.03)
+        elif tipe == "RANGKA":
+            set_in(b, ["Metallic"], 0.2)
+            set_in(b, ["Roughness"], RANGKA_ROUGHNESS)
+            set_in(b, ["Clearcoat", "Coat Weight"], 0.3)
+            set_in(b, ["Clearcoat Roughness", "Coat Roughness"], 0.15)
+        elif tipe == "MESIN":
+            set_in(b, ["Metallic"], 1.0)
+            set_in(b, ["Roughness"], MESIN_ROUGHNESS)
         elif tipe == "CHROME":
             set_in(b, ["Metallic"], 1.0)
-            set_in(b, ["Roughness"], LOGAM_ROUGHNESS * 0.6)
+            set_in(b, ["Roughness"], LOGAM_ROUGHNESS * 0.8)
         elif tipe == "LOGAM":
             set_in(b, ["Metallic"], 0.9)
             set_in(b, ["Roughness"], LOGAM_ROUGHNESS)
@@ -426,6 +543,8 @@ def tweak_dunia(info):
             kuat = 0.5
     else:
         kuat = HDRI_STRENGTH
+    if PETA == "bengkel" and HDRI_STRENGTH is None:
+        kuat = round(kuat * BENGKEL_TERANG, 3)
     target.inputs["Strength"].default_value = kuat
     log("DUNIA : HDRI %s, rotasi Z %d derajat, strength %s" % (env.image.name, math.degrees(rot_z) % 360, kuat))
     if EXPOSURE is not None:
@@ -436,7 +555,7 @@ def tweak_dunia(info):
 def buat_lantai(info):
     for o in [o for o in bpy.data.objects if o.name == "TW_Lantai"]:
         bpy.data.objects.remove(o, do_unlink=True)
-    if not LANTAI or info is None:
+    if info is None or (not LANTAI and PETA != "bengkel"):
         return
     me = bpy.data.meshes.new("TW_Lantai")
     s = 60.0
@@ -444,7 +563,17 @@ def buat_lantai(info):
     me.update()
     o = bpy.data.objects.new("TW_Lantai", me)
     bpy.context.scene.collection.objects.link(o)
-    o.location = (0, 0, info["lantai"] - 0.002)
+    o.location = (info["c"].x, info["c"].y, info["lantai"] - 0.002)
+    if PETA == "bengkel":
+        # di dalam bengkel: bidang ini cuma penahan cahaya dari bawah, kamera melihat lantai bengkel asli
+        o.location.z = info["lantai"] - 0.03
+        try:
+            if hasattr(o, "visible_camera"):
+                o.visible_camera = False
+            else:
+                o.cycles_visibility.camera = False
+        except Exception:
+            pass
     mat = bpy.data.materials.get("TW_Lantai") or bpy.data.materials.new("TW_Lantai")
     mat.use_nodes = True
     b = principled(mat)
@@ -500,17 +629,45 @@ def tweak_kamera(info):
         sc.collection.objects.link(cam)
         sc.camera = cam
     if KAMERA_ATUR and info is not None:
-        a = math.radians(KAMERA_SUDUT)
         d = info["d"]
         s = Vector((-d.y, d.x, 0))
-        arah = d * math.cos(a) + s * math.sin(a)
         asal = Vector((info["c"].x, info["c"].y, info["lantai"] + KAMERA_TINGGI))
-        cam.location = asal + arah * KAMERA_JARAK
+        jarak = KAMERA_JARAK
+        sudut = KAMERA_SUDUT
+        if PETA == "bengkel":
+            # cari sudut pandang yang tidak ketabrak tembok/pilar: coba sudut pilihan dulu, lalu geser-geser
+            _, b = bvh_peta()
+            if b is not None:
+                calon = [KAMERA_SUDUT]
+                for k in (30, 60, 90, 120, 150, 180):
+                    calon += [KAMERA_SUDUT + k, KAMERA_SUDUT - k]
+                terbaik = None
+                for a_deg in calon:
+                    a2 = math.radians(a_deg)
+                    ar = d * math.cos(a2) + s * math.sin(a2)
+                    bebas = KAMERA_JARAK
+                    for dz in (0.0, 0.8, 1.6):
+                        r = sinar(b, asal + Vector((0, 0, dz - 0.0)), ar)
+                        if r is not None:
+                            bebas = min(bebas, r[1] - 0.35)
+                    # latar di belakang motor harus tembok bengkel, bukan tepi lantai/ruang kosong
+                    ada_latar = sinar(b, asal + Vector((0, 0, 0.8)), -ar) is not None
+                    skor = bebas if ada_latar else bebas - 50.0
+                    if terbaik is None or skor > terbaik[2] + 0.01:
+                        terbaik = (bebas, a_deg, skor)
+                    if bebas >= KAMERA_JARAK and ada_latar:
+                        break
+                jarak = max(1.5, min(KAMERA_JARAK, terbaik[0]))
+                sudut = terbaik[1]
+                log("KAMERA : sudut dipilih %d derajat (bebas tembok %.1f m)" % (sudut, jarak))
+        a = math.radians(sudut)
+        arah = d * math.cos(a) + s * math.sin(a)
+        cam.location = asal + arah * jarak
         target = Vector((info["c"].x, info["c"].y, info["lantai"] + info["tinggi"] * 0.42))
         cam.rotation_euler = (target - cam.location).to_track_quat("-Z", "Y").to_euler()
         cam.data.lens = KAMERA_LENSA
         cam.data.clip_end = max(cam.data.clip_end, 500)
-        log("KAMERA : %.1f m dari motor, sudut %d derajat, tinggi %.2f m, lensa %d mm" % (KAMERA_JARAK, KAMERA_SUDUT, KAMERA_TINGGI, KAMERA_LENSA))
+        log("KAMERA : %.1f m dari motor, sudut %d derajat, tinggi %.2f m, lensa %d mm" % (jarak, sudut, KAMERA_TINGGI, KAMERA_LENSA))
     if RENDER_CYCLES:
         try:
             sc.render.engine = "CYCLES"
