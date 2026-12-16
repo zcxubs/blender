@@ -296,6 +296,10 @@ def multi(urls_text, in_dir, work_dir):
     urls = split_urls(urls_text)
     if not urls:
         raise Fail("link kosong")
+    unik = list(dict.fromkeys(urls))       # link kembar dibuang (urutan tetap)
+    if len(unik) < len(urls):
+        print("link kembar dibuang: %d -> %d link" % (len(urls), len(unik)))
+        urls = unik
     if len(urls) > MAX_MODELS:
         raise Fail("maksimal %d link sekaligus (kamu kirim %d)" % (MAX_MODELS, len(urls)))
     if len(urls) == 1:

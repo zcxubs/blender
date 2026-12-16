@@ -120,6 +120,17 @@ jobs:
           mkdir -p blender-scripts/addons
           git clone --depth 1 https://github.com/Parik27/DragonFF blender-scripts/addons/DragonFF
           git -C blender-scripts/addons/DragonFF log -1 --format='DragonFF %h (%ad)' --date=short
+          # Tambalan: beberapa .dff punya blok warna tambahan yang kosong (None) dan membuat impor crash
+          # ("'NoneType' object has no attribute 'colors'"). Blok kosong dianggap tidak ada.
+          python3 - <<'PYEOF'
+          p = "blender-scripts/addons/DragonFF/ops/dff_importer.py"
+          s = open(p, encoding="utf-8").read()
+          old = "if 'extra_vert_color' in geom.extensions:"
+          new = "if geom.extensions.get('extra_vert_color') is not None:"
+          assert s.count(old) == 1, "baris DragonFF berubah, tambalan perlu disesuaikan"
+          open(p, "w", encoding="utf-8").write(s.replace(old, new))
+          print("tambalan DragonFF dipasang")
+          PYEOF
 
       - name: Konversi ke .blend
         run: |
