@@ -24,6 +24,8 @@ MOTOR_TENGAH = True                 # True = motor digeser ke tengah (0,0) dan b
 CAT_WARNA = "asli"                  # "asli" = pakai warna cat bawaan model; atau misal (0.6, 0.02, 0.02)
 CAT_ROUGHNESS = 0.22                # cat bodi (tangki, rangka)
 CAT_PERNIS = 1.0                    # lapisan pernis cat
+KROM_ROUGHNESS = 0.06              # chrome asli (jari-jari, bagian berpantulan 1.5): nyaris cermin
+POLES_ROUGHNESS = 0.16             # baja/knalpot poles
 LOGAM_ROUGHNESS = 0.38              # besi/chrome/knalpot (makin besar makin tidak silau)
 RANGKA_WARNA = (0.012, 0.012, 0.014)  # rangka motor: hitam powder coat; atau "asli" kalau mau chrome
 RANGKA_ROUGHNESS = 0.38
@@ -323,8 +325,54 @@ def bersihkan_detail(m):
             nt.links.new(src.links[0].from_socket, bc)
         else:
             bc.default_value = src.default_value
+    pm = nt.nodes.get("TW_Pantul")
+    if pm is not None and b is not None:
+        for tujuan in [l.to_socket for l in pm.outputs[0].links]:
+            nt.links.new(b.outputs["BSDF"], tujuan)
     for n in [n for n in nt.nodes if n.name.startswith("TW_")]:
         nt.nodes.remove(n)
+
+
+_LUM = {}
+
+
+def lum_gambar(img):
+    """Rata-rata terang sebuah gambar (0 hitam, 1 putih). None kalau tidak bisa dibaca."""
+    if img is None:
+        return None
+    if img.name in _LUM:
+        return _LUM[img.name]
+    hasil = None
+    try:
+        import numpy
+        t = img.copy()
+        t.scale(64, 64)
+        px = numpy.array(t.pixels[:], dtype="float32").reshape(-1, 4)
+        hasil = float(px[:, :3].mean())
+        bpy.data.images.remove(t)
+    except Exception:
+        hasil = None
+    _LUM[img.name] = hasil
+    return hasil
+
+
+def tambah_pantulan(m, b, fac):
+    """Efek 'env map' GTA: hitam dasar + pantulan chrome di atasnya (supaya hitam mengkilap seperti logam gelap, bukan datar)."""
+    nt = m.node_tree
+    out = next((n for n in nt.nodes if n.type == "OUTPUT_MATERIAL"), None)
+    if out is None:
+        return
+    tujuan = [l.to_socket for l in b.outputs["BSDF"].links if l.to_node == out]
+    if not tujuan:
+        return
+    g = _n(nt, "ShaderNodeBsdfGlossy", "TW_Glossy", b.location.x + 200, b.location.y - 300)
+    g.inputs["Color"].default_value = (0.9, 0.9, 0.92, 1.0)
+    g.inputs["Roughness"].default_value = 0.12
+    mx = _n(nt, "ShaderNodeMixShader", "TW_Pantul", b.location.x + 400, b.location.y)
+    mx.inputs["Fac"].default_value = max(0.0, min(0.85, fac))
+    nt.links.new(b.outputs["BSDF"], mx.inputs[1])
+    nt.links.new(g.outputs["BSDF"], mx.inputs[2])
+    nt.links.new(mx.outputs["Shader"], tujuan[0])
 
 
 def tambah_detail(m, kasar, var=0.1, skala_k=30.0, bump=0.0, skala_b=200.0, kotor=0.3, bevel=False, noda=0.65):
@@ -495,6 +543,14 @@ def tweak_material():
         if "tw_tipe" not in m:
             m["tw_tipe"] = klasifikasi(m, b)
             m["tw_warna"] = [bc.default_value[0], bc.default_value[1], bc.default_value[2]]
+            lum0, krom0 = -1.0, False
+            for l in bc.links:
+                if l.from_node.type == "TEX_IMAGE" and l.from_node.image:
+                    v = lum_gambar(l.from_node.image)
+                    lum0 = -1.0 if v is None else v
+                    krom0 = "chrome" in l.from_node.image.name.lower()
+            m["tw_lum"] = lum0
+            m["tw_krom"] = krom0
         nmk = m.name.lower()
         if nmk.startswith("rangka") and RANGKA_WARNA != "asli":
             m["tw_tipe"] = "RANGKA"
@@ -503,6 +559,7 @@ def tweak_material():
         tipe = m["tw_tipe"]
         asli = tuple(m["tw_warna"])
         ri, sl = refleksi(m)
+        mode = ""
         try:
             bersihkan_detail(m)
         except Exception as e:
@@ -558,18 +615,35 @@ def tweak_material():
             set_in(b, ["Transmission", "Transmission Weight"], 1.0)
             set_in(b, ["IOR"], 1.45)
         else:
-            # ikut angka pantulan asli model: makin besar makin logam/chrome
+            # ikut angka pantulan asli model + terang tekstur: dasar terang berpantulan = logam/chrome,
+            # dasar gelap berpantulan = hitam mengkilap (hitam + pantulan chrome seperti env map GTA)
             r = ri if ri is not None else 0.0
-            if r >= 1.0:
-                met, kasar = 1.0, LOGAM_ROUGHNESS * 0.5
-            elif r >= 0.3:
-                met, kasar = 0.8, LOGAM_ROUGHNESS * 0.8
+            lum_t = m.get("tw_lum", -1.0)
+            if lum_t is None or lum_t < 0:
+                lum_t = 0.6 if min(asli) > 0.5 else 0.3
+            if r >= 1.0 and (m.get("tw_krom") or lum_t >= 0.4):
+                mode = "chrome"
+                met, kasar = 1.0, KROM_ROUGHNESS
+                if m.get("tw_krom"):
+                    # gambar 'chrome_bg' cuma palsu pantulan buat game; di sini pantulan beneran, jadi pakai warna perak
+                    for l in list(bc.links):
+                        m.node_tree.links.remove(l)
+                    bc.default_value = (0.93, 0.93, 0.95, 1.0)
+            elif r >= 0.05 and lum_t >= 0.4:
+                mode = "logam"
+                met, kasar = 1.0, POLES_ROUGHNESS
             elif r >= 0.05:
-                met, kasar = 0.3, 0.5
+                mode = "gelap"
+                met, kasar = 0.0, 0.4
             else:
                 met, kasar = 0.0, 0.55
             set_in(b, ["Metallic"], met)
             set_in(b, ["Roughness"], kasar)
+            if mode == "gelap":
+                try:
+                    tambah_pantulan(m, b, r * 0.9)
+                except Exception as e:
+                    log("pantulan gagal (%s): %s" % (m.name, e))
         if tipe != "KACA":
             try:
                 m.blend_method = "OPAQUE"
@@ -589,8 +663,12 @@ def tweak_material():
                     tambah_detail(m, kasar_now, 0.10, 30, 0.18, 120, 0.3, False)
                 elif tipe == "CAT":
                     tambah_detail(m, kasar_now, 0.04, 20, 0.015, 900, 0.2, True)
-                elif met_now >= 0.95 and (ri or 0) >= 1.0:
-                    tambah_detail(m, kasar_now, 0.05, 30, 0.0, 200, 0.2, True)      # chrome: nyaris cermin
+                elif mode == "chrome":
+                    tambah_detail(m, kasar_now, 0.02, 30, 0.0, 200, 0.1, True)      # chrome: nyaris cermin
+                elif mode == "logam":
+                    tambah_detail(m, kasar_now, 0.05, 30, 0.0, 200, 0.25, True)     # baja poles (knalpot)
+                elif mode == "gelap":
+                    tambah_detail(m, kasar_now, 0.08, 30, 0.03, 300, 0.3, False)
                 elif met_now >= 0.5:
                     tambah_detail(m, kasar_now, 0.10, 30, 0.03, 300, 0.4, True)     # logam
                 else:
