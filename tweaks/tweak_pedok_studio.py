@@ -27,9 +27,9 @@ CAT_PERNIS = 1.0                    # lapisan pernis cat
 KROM_ROUGHNESS = 0.06              # chrome asli (jari-jari, bagian berpantulan 1.5): nyaris cermin
 POLES_ROUGHNESS = 0.16             # baja/knalpot poles
 LOGAM_ROUGHNESS = 0.38              # besi/chrome/knalpot (makin besar makin tidak silau)
-RANGKA_WARNA = (0.012, 0.012, 0.014)  # rangka motor: hitam powder coat; atau "asli" kalau mau chrome
+RANGKA_WARNA = "asli"               # "asli" = ikut tekstur/material bawaan mod. Mau hitam? isi (0.012, 0.012, 0.014)
 RANGKA_ROUGHNESS = 0.38
-MESIN_WARNA = (0.30, 0.31, 0.33)    # blok mesin, CVT, radiator: aluminium cor abu-abu doff
+MESIN_WARNA = "asli"                # "asli" = ikut tekstur/material bawaan mod. Mau aluminium doff? isi (0.30, 0.31, 0.33)
 MESIN_ROUGHNESS = 0.62
 KARET_ROUGHNESS = 0.7               # ban, jok
 KACA_GELAP = 0.9                    # makin kecil makin gelap
@@ -624,11 +624,6 @@ def tweak_material():
             if r >= 1.0 and (m.get("tw_krom") or lum_t >= 0.4):
                 mode = "chrome"
                 met, kasar = 1.0, KROM_ROUGHNESS
-                if m.get("tw_krom"):
-                    # gambar 'chrome_bg' cuma palsu pantulan buat game; di sini pantulan beneran, jadi pakai warna perak
-                    for l in list(bc.links):
-                        m.node_tree.links.remove(l)
-                    bc.default_value = (0.93, 0.93, 0.95, 1.0)
             elif r >= 0.05 and lum_t >= 0.4:
                 mode = "logam"
                 met, kasar = 1.0, POLES_ROUGHNESS
