@@ -294,32 +294,32 @@ def gambar_hilang(img):
         return True
 
 
+def refleksi(mat):
+    """Angka pantulan asli dari model GTA (disimpan DragonFF di properti material)."""
+    try:
+        d = mat["dff"]
+        return float(d.get("reflection_intensity", 0.0)), float(d.get("specular_level", 0.0))
+    except Exception:
+        return None, None
+
+
 def klasifikasi(mat, b):
-    """Tipe bagian: KACA, KARET, JOK, CAT, LOGAM, CHROME, PLASTIK."""
+    """Tipe dari nama saja untuk bagian yang jelas: KACA, KARET, JOK, CAT. Sisanya AUTO (ikut angka pantulan model)."""
     nm = mat.name.lower()
-    img = ""
-    sambungan = b.inputs["Base Color"].links
-    if sambungan and sambungan[0].from_node.type == "TEX_IMAGE" and sambungan[0].from_node.image:
-        img = sambungan[0].from_node.image.name.lower()
     if nm.startswith("glass") or nm.startswith("botol.1"):
         return "KACA"
     if nm.startswith(("slg1.1", "ban")):
         return "KARET"
     if nm.startswith(("jok", "wheel_front.2")):
         return "JOK"
-    if kata(img, ("chrome", "titanium", "baut", "neon", "karat", "las")):
-        return "CHROME"
-    if nm.startswith(("gas", "rangka", "mudguard", "cupid", "cupit", "extra2", "tngki", "bottom1")):
+    if nm.startswith(("gas", "mudguard", "cupid", "cupit", "extra2", "tngki", "bottom1")):
         return "CAT"
-    if nm.startswith(("knalpot", "mesin", "blokpiston", "cvt", "pbcvt", "radiator", "arm", "forks", "nitron",
-                      "disk", "ringd", "mounting", "masterrem", "baut", "bosh", "slg", "hangrip", "stang")):
-        return "LOGAM"
-    if kata(img, ("hitam",)):
-        return "PLASTIK"
-    return "PLASTIK"
+    return "AUTO"
 
 
 def tweak_material():
+    """Tekstur asli model DIPERTAHANKAN. Warna hanya diganti kalau gambarnya hilang (pakai warna dasar material itu sendiri),
+    atau untuk rangka (hitam) dan mesin (aluminium doff) sesuai permintaan. Logam/doff diatur dari angka pantulan asli model."""
     motor = [o for o in koleksi_objs(MOTOR_KOLEKSI) if o.type == "MESH" and not o.hide_render]
     mats = []
     for o in motor:
@@ -327,57 +327,47 @@ def tweak_material():
             if m is not None and m not in mats:
                 mats.append(m)
     hitung = {}
-    ganti_gambar = 0
+    gambar_hilang_n = 0
     for m in mats:
         b = principled(m)
         if b is None:
             continue
+        bc = b.inputs["Base Color"]
         if "tw_tipe" not in m:
             m["tw_tipe"] = klasifikasi(m, b)
-            bc = b.inputs["Base Color"]
             m["tw_warna"] = [bc.default_value[0], bc.default_value[1], bc.default_value[2]]
         nmk = m.name.lower()
         if nmk.startswith("rangka") and RANGKA_WARNA != "asli":
             m["tw_tipe"] = "RANGKA"
-        elif nmk.startswith(("mesin", "cvt", "pbcvt", "radiator", "magnet")):
+        elif nmk.startswith(("mesin", "cvt", "pbcvt", "radiator", "magnet")) and MESIN_WARNA != "asli":
             m["tw_tipe"] = "MESIN"
         tipe = m["tw_tipe"]
         asli = tuple(m["tw_warna"])
+        ri, sl = refleksi(m)
         if tipe in ("RANGKA", "MESIN"):
-            for l in list(b.inputs["Base Color"].links):
+            for l in list(bc.links):
                 m.node_tree.links.remove(l)
-        # tekstur yang hilang -> putuskan, pakai warna pengganti
-        bc = b.inputs["Base Color"]
+        # tekstur yang hilang -> putuskan; warna pengganti = warna dasar material itu sendiri
         for l in list(bc.links):
             if l.from_node.type == "TEX_IMAGE" and gambar_hilang(l.from_node.image):
                 m.node_tree.links.remove(l)
-                ganti_gambar += 1
-        masih_gambar = bool(bc.links)
-        gelap = (asli[0] + asli[1] + asli[2]) / 3.0 < 0.12
-        if not masih_gambar:
-            if tipe == "CAT":
-                if CAT_WARNA != "asli":
-                    bc.default_value = (CAT_WARNA[0], CAT_WARNA[1], CAT_WARNA[2], 1.0)
-                elif gelap or (asli[0] > 0.97 and asli[1] > 0.97 and asli[2] > 0.97):
-                    bc.default_value = (0.55, 0.02, 0.02, 1.0)       # merah kalau warna bawaan hitam/putih polos
-                else:
-                    bc.default_value = (asli[0], asli[1], asli[2], 1.0)
-            elif tipe == "RANGKA":
-                bc.default_value = (RANGKA_WARNA[0], RANGKA_WARNA[1], RANGKA_WARNA[2], 1.0)
+                gambar_hilang_n += 1
+        if not bc.links:
+            if tipe == "RANGKA":
+                warna = RANGKA_WARNA
             elif tipe == "MESIN":
-                bc.default_value = (MESIN_WARNA[0], MESIN_WARNA[1], MESIN_WARNA[2], 1.0)
-            elif tipe == "KARET":
-                bc.default_value = (0.02, 0.02, 0.02, 1.0)
-            elif tipe == "JOK":
-                bc.default_value = (0.03, 0.03, 0.035, 1.0)
-            elif tipe == "CHROME":
-                bc.default_value = (0.62, 0.63, 0.65, 1.0)
-            elif tipe == "LOGAM":
-                bc.default_value = (max(asli[0], 0.35), max(asli[1], 0.35), max(asli[2], 0.38), 1.0) if gelap else (asli[0], asli[1], asli[2], 1.0)
+                warna = MESIN_WARNA
             elif tipe == "KACA":
-                bc.default_value = (KACA_GELAP, KACA_GELAP, KACA_GELAP, 1.0)
+                warna = (KACA_GELAP, KACA_GELAP, KACA_GELAP)
+            elif tipe == "CAT" and CAT_WARNA != "asli":
+                warna = CAT_WARNA
+            elif min(asli) > 0.95:
+                # warna dasar putih polos + gambar hilang: abu-abu netral, lebih terang kalau pantulannya kuat
+                v = 0.6 if (ri or 0) >= 0.5 else 0.35
+                warna = (v, v, v)
             else:
-                bc.default_value = (asli[0], asli[1], asli[2], 1.0)
+                warna = asli
+            bc.default_value = (warna[0], warna[1], warna[2], 1.0)
         # sifat permukaan
         if tipe == "CAT":
             set_in(b, ["Metallic"], 0.25)
@@ -392,12 +382,6 @@ def tweak_material():
         elif tipe == "MESIN":
             set_in(b, ["Metallic"], 1.0)
             set_in(b, ["Roughness"], MESIN_ROUGHNESS)
-        elif tipe == "CHROME":
-            set_in(b, ["Metallic"], 1.0)
-            set_in(b, ["Roughness"], LOGAM_ROUGHNESS * 0.8)
-        elif tipe == "LOGAM":
-            set_in(b, ["Metallic"], 0.9)
-            set_in(b, ["Roughness"], LOGAM_ROUGHNESS)
         elif tipe == "KARET":
             set_in(b, ["Metallic"], 0.0)
             set_in(b, ["Roughness"], KARET_ROUGHNESS)
@@ -411,16 +395,25 @@ def tweak_material():
             set_in(b, ["Transmission", "Transmission Weight"], 1.0)
             set_in(b, ["IOR"], 1.45)
         else:
-            set_in(b, ["Metallic"], 0.0)
-            set_in(b, ["Roughness"], 0.45)
-        # semua kecuali kaca: buram penuh (hashed alpha bikin bintik)
+            # ikut angka pantulan asli model: makin besar makin logam/chrome
+            r = ri if ri is not None else 0.0
+            if r >= 1.0:
+                met, kasar = 1.0, LOGAM_ROUGHNESS * 0.5
+            elif r >= 0.3:
+                met, kasar = 0.8, LOGAM_ROUGHNESS * 0.8
+            elif r >= 0.05:
+                met, kasar = 0.3, 0.5
+            else:
+                met, kasar = 0.0, 0.55
+            set_in(b, ["Metallic"], met)
+            set_in(b, ["Roughness"], kasar)
         if tipe != "KACA":
             try:
                 m.blend_method = "OPAQUE"
             except Exception:
                 pass
         hitung[tipe] = hitung.get(tipe, 0) + 1
-    log("MATERIAL: %s; %d tekstur hilang diganti warna" % (", ".join("%s %d" % (k, v) for k, v in sorted(hitung.items())), ganti_gambar))
+    log("MATERIAL: %s; %d tekstur hilang diganti warna dasar material (tekstur lain dipertahankan)" % (", ".join("%s %d" % (k, v) for k, v in sorted(hitung.items())), gambar_hilang_n))
 
 
 # ---------- 3. HDRI ----------
