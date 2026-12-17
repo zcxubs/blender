@@ -18,7 +18,7 @@ PETA_KOLEKSI = "gta3_img"           # sebagian nama collection peta
 PETA = "bengkel"                    # "bengkel" = motor ditaruh di dalam bengkel (peta twoplayer), "sembunyi" = lantai studio saja,
                                     # "tampil" = peta dibiarkan apa adanya
 PETA_UTAMA = "twoplayer"            # nama objek bangunan bengkel (objek peta lain yang bertumpuk disembunyikan)
-BENGKEL_TERANG = 1.0                # pengali terang HDRI di dalam bengkel (atap/tembok tidak menghalangi cahaya HDRI)
+BENGKEL_TERANG = 0.4                # pengali terang HDRI di dalam bengkel (atap/tembok tidak menghalangi cahaya HDRI)
 MOTOR_TENGAH = True                 # True = motor digeser ke tengah (0,0) dan ban napak z = 0
 
 CAT_WARNA = "asli"                  # "asli" = pakai warna cat bawaan model; atau misal (0.6, 0.02, 0.02)
@@ -36,7 +36,7 @@ HDRI_ROTASI_Z = "auto"              # "auto" = cahaya terbesar HDRI diputar ke s
 HDRI_STRENGTH = None                # None = otomatis (terang diratakan ke HDRI_TERANG)
 HDRI_TERANG = 0.45                  # target terang HDRI. Kena terlalu terang? kecilkan; terlalu gelap? besarkan
 MATAHARI_SUDUT = 55                 # cahaya terbesar HDRI dari arah kamera (derajat)
-EXPOSURE = None
+EXPOSURE = -0.5                     # None = tidak diubah; negatif = lebih gelap (bengkel jadi tidak terlalu putih)
 FILMIC = True
 KONTRAS = 0.6                       # 0 = datar, 1 = kuat
 
@@ -48,16 +48,22 @@ STUDIO_LAMPU = True                 # softbox tambahan (pantulan panjang di cat)
 STUDIO_KUAT = 1.0
 
 KAMERA_ATUR = True
-KAMERA_JARAK = 4.3                  # meter dari motor
+KAMERA_JARAK = 3.8                  # meter dari motor
 KAMERA_SUDUT = 40                   # derajat dari hidung motor (0 = depan lurus, 90 = samping)
-KAMERA_TINGGI = 0.85                # meter di atas lantai
-KAMERA_LENSA = 70                   # mm
-KAMERA_FSTOP = 2.8                  # blur latar (0 = mati)
+KAMERA_TINGGI = 0.65                # meter di atas lantai
+KAMERA_LENSA = 45                   # mm
+KAMERA_FSTOP = 2.2                  # blur latar (0 = mati)
 EFEK_GLOW = 0.4
 EFEK_LENSA = 0.3
 EFEK_VIGNET = 0.3
 RENDER_CYCLES = True
-SAMPLES = 128
+SAMPLES = 384                       # makin besar makin halus tapi render lama (adaptive sampling nyala, jadi tidak selalu penuh)
+PANTUL = 12                         # jumlah pantulan cahaya (bounce) total
+DETAIL_MATERIAL = True              # variasi kilap, bump halus, kotor di semua material motor
+DETAIL_PETA = True                  # kotor dan variasi kilap di lantai/dinding bengkel
+DEBU = 0.6                          # kotor/debu di celah (0 = bersih, 1 = kotor)
+BEVEL = True                        # tepi benda sedikit membulat supaya menangkap cahaya
+GRADING = 0.5                       # warna akhir: bayangan agak dingin, highlight agak hangat (0 = mati)
 
 LAPORAN = []
 
@@ -294,6 +300,153 @@ def gambar_hilang(img):
         return True
 
 
+# ---------- detail material (variasi kilap, bump halus, kotor di celah) ----------
+def _n(nt, tipe, nama, x, y):
+    n = nt.nodes.new(tipe)
+    n.name = nama
+    n.label = nama
+    n.location = (x, y)
+    return n
+
+
+def bersihkan_detail(m):
+    """Hapus node TW_* dan kembalikan sumber Base Color aslinya (supaya script aman dijalankan berulang)."""
+    if not m.use_nodes or not m.node_tree:
+        return
+    nt = m.node_tree
+    b = principled(m)
+    mix = nt.nodes.get("TW_Grime")
+    if mix is not None and b is not None:
+        src = mix.inputs[1]
+        bc = b.inputs["Base Color"]
+        if src.links:
+            nt.links.new(src.links[0].from_socket, bc)
+        else:
+            bc.default_value = src.default_value
+    for n in [n for n in nt.nodes if n.name.startswith("TW_")]:
+        nt.nodes.remove(n)
+
+
+def tambah_detail(m, kasar, var=0.1, skala_k=30.0, bump=0.0, skala_b=200.0, kotor=0.3, bevel=False, noda=0.65):
+    b = principled(m)
+    if b is None:
+        return
+    nt = m.node_tree
+    ln = nt.links
+    x0 = b.location.x - 900
+    y0 = b.location.y
+    tc = _n(nt, "ShaderNodeTexCoord", "TW_TC", x0, y0)
+    # 1. variasi kilap (tidak ada permukaan yang rata sempurna)
+    if var > 0 and not b.inputs["Roughness"].is_linked:
+        nz = _n(nt, "ShaderNodeTexNoise", "TW_NoiseK", x0 + 200, y0 + 300)
+        nz.inputs["Scale"].default_value = skala_k
+        nz.inputs["Detail"].default_value = 6.0
+        mr = _n(nt, "ShaderNodeMapRange", "TW_RangeK", x0 + 400, y0 + 300)
+        mr.inputs["To Min"].default_value = max(0.02, kasar - var)
+        mr.inputs["To Max"].default_value = min(1.0, kasar + var * 1.3)
+        ln.new(tc.outputs["Object"], nz.inputs["Vector"])
+        ln.new(nz.outputs["Fac"], mr.inputs["Value"])
+        ln.new(mr.outputs["Result"], b.inputs["Roughness"])
+    # 2. bump halus + tepi membulat
+    if (bump > 0 or bevel) and not b.inputs["Normal"].is_linked:
+        sumber = None
+        if bump > 0:
+            nb = _n(nt, "ShaderNodeTexNoise", "TW_NoiseB", x0 + 200, y0)
+            nb.inputs["Scale"].default_value = skala_b
+            nb.inputs["Detail"].default_value = 4.0
+            bp = _n(nt, "ShaderNodeBump", "TW_Bump", x0 + 400, y0)
+            bp.inputs["Strength"].default_value = bump
+            bp.inputs["Distance"].default_value = 0.01
+            ln.new(tc.outputs["Object"], nb.inputs["Vector"])
+            ln.new(nb.outputs["Fac"], bp.inputs["Height"])
+            sumber = bp.outputs["Normal"]
+        if bevel and BEVEL:
+            bv = _n(nt, "ShaderNodeBevel", "TW_Bevel", x0 + 600, y0)
+            try:
+                bv.samples = 4
+            except Exception:
+                pass
+            bv.inputs["Radius"].default_value = 0.0025
+            if sumber is not None:
+                ln.new(sumber, bv.inputs["Normal"])
+            sumber = bv.outputs["Normal"]
+        if sumber is not None:
+            ln.new(sumber, b.inputs["Normal"])
+    # 3. kotor di celah (ambient occlusion) + noda acak, dikalikan ke warna dasar
+    if kotor > 0 and DEBU > 0:
+        bc = b.inputs["Base Color"]
+        ao = _n(nt, "ShaderNodeAmbientOcclusion", "TW_AO", x0 + 200, y0 - 300)
+        ao.inputs["Distance"].default_value = 0.08
+        try:
+            ao.samples = 8
+        except Exception:
+            pass
+        nn = _n(nt, "ShaderNodeTexNoise", "TW_NoiseN", x0 + 200, y0 - 550)
+        nn.inputs["Scale"].default_value = 6.0
+        nn.inputs["Detail"].default_value = 8.0
+        mr2 = _n(nt, "ShaderNodeMapRange", "TW_RangeN", x0 + 400, y0 - 550)
+        mr2.inputs["To Min"].default_value = noda
+        mr2.inputs["To Max"].default_value = 1.0
+        kali = _n(nt, "ShaderNodeMath", "TW_Kali", x0 + 600, y0 - 400)
+        kali.operation = "MULTIPLY"
+        rp = _n(nt, "ShaderNodeValToRGB", "TW_Ramp", x0 + 800, y0 - 400)
+        gel = 1.0 - min(0.9, 0.7 * kotor * DEBU * 1.6)
+        rp.color_ramp.elements[0].position = 0.0
+        rp.color_ramp.elements[0].color = (gel, gel, gel * 0.97, 1.0)
+        rp.color_ramp.elements[1].position = 1.0
+        rp.color_ramp.elements[1].color = (1.0, 1.0, 1.0, 1.0)
+        ln.new(tc.outputs["Object"], nn.inputs["Vector"])
+        ln.new(nn.outputs["Fac"], mr2.inputs["Value"])
+        ln.new(ao.outputs["AO"], kali.inputs[0])
+        ln.new(mr2.outputs["Result"], kali.inputs[1])
+        ln.new(kali.outputs["Value"], rp.inputs["Fac"])
+        mx = _n(nt, "ShaderNodeMixRGB", "TW_Grime", x0 + 1000, y0 - 200)
+        mx.blend_type = "MULTIPLY"
+        mx.inputs["Fac"].default_value = 1.0
+        if bc.links:
+            ln.new(bc.links[0].from_socket, mx.inputs[1])
+        else:
+            mx.inputs[1].default_value = bc.default_value
+        ln.new(rp.outputs["Color"], mx.inputs[2])
+        ln.new(mx.outputs["Color"], bc)
+
+
+def tweak_peta_material():
+    """Lantai dan dinding bengkel: kilap tidak rata, noda, kotor di sudut."""
+    if PETA != "bengkel" or not DETAIL_PETA:
+        return
+    objs = [o for o in koleksi_objs(PETA_KOLEKSI) if o.type == "MESH" and PETA_UTAMA.lower() in o.name.lower()]
+    n = 0
+    for o in objs:
+        for m in o.data.materials:
+            if m is None or not m.use_nodes or not m.node_tree or m.get("tw_peta") == "ok_%s" % DEBU:
+                continue
+            b = principled(m)
+            if b is None:
+                continue
+            try:
+                bersihkan_detail(m)
+                img = ""
+                for l in b.inputs["Base Color"].links:
+                    if l.from_node.type == "TEX_IMAGE" and l.from_node.image:
+                        img = l.from_node.image.name.lower()
+                if "keramik" in img or "lantai" in img:
+                    set_in(b, ["Roughness"], 0.32)
+                    set_in(b, ["Specular", "Specular IOR Level"], 0.6)
+                    tambah_detail(m, 0.32, 0.22, 4, 0.04, 40, 0.9, False, 0.28)
+                elif "genteng" in img or "atap" in img:
+                    set_in(b, ["Roughness"], 0.8)
+                    tambah_detail(m, 0.8, 0.1, 10, 0.1, 60, 0.5, False)
+                else:
+                    set_in(b, ["Roughness"], 0.7)
+                    tambah_detail(m, 0.7, 0.12, 8, 0.05, 80, 0.7, False, 0.5)
+                m["tw_peta"] = "ok_%s" % DEBU
+                n += 1
+            except Exception as e:
+                log("detail peta gagal (%s): %s" % (m.name, e))
+    log("PETA   : detail kotor/kilap di %d material bengkel" % n)
+
+
 def refleksi(mat):
     """Angka pantulan asli dari model GTA (disimpan DragonFF di properti material)."""
     try:
@@ -344,6 +497,10 @@ def tweak_material():
         tipe = m["tw_tipe"]
         asli = tuple(m["tw_warna"])
         ri, sl = refleksi(m)
+        try:
+            bersihkan_detail(m)
+        except Exception as e:
+            log("detail lama gagal dibersihkan (%s): %s" % (m.name, e))
         if tipe in ("RANGKA", "MESIN"):
             for l in list(bc.links):
                 m.node_tree.links.remove(l)
@@ -412,6 +569,28 @@ def tweak_material():
                 m.blend_method = "OPAQUE"
             except Exception:
                 pass
+        if DETAIL_MATERIAL and tipe != "KACA":
+            try:
+                kasar_now = b.inputs["Roughness"].default_value
+                met_now = b.inputs["Metallic"].default_value
+                if tipe == "RANGKA":
+                    tambah_detail(m, kasar_now, 0.08, 25, 0.03, 400, 0.5, True)
+                elif tipe == "MESIN":
+                    tambah_detail(m, kasar_now, 0.16, 30, 0.08, 250, 1.0, True)
+                elif tipe == "KARET":
+                    tambah_detail(m, kasar_now, 0.10, 30, 0.12, 300, 0.45, False)
+                elif tipe == "JOK":
+                    tambah_detail(m, kasar_now, 0.10, 30, 0.18, 120, 0.3, False)
+                elif tipe == "CAT":
+                    tambah_detail(m, kasar_now, 0.04, 20, 0.015, 900, 0.2, True)
+                elif met_now >= 0.95 and (ri or 0) >= 1.0:
+                    tambah_detail(m, kasar_now, 0.05, 30, 0.0, 200, 0.2, True)      # chrome: nyaris cermin
+                elif met_now >= 0.5:
+                    tambah_detail(m, kasar_now, 0.10, 30, 0.03, 300, 0.4, True)     # logam
+                else:
+                    tambah_detail(m, kasar_now, 0.12, 30, 0.05, 300, 0.5, False)    # plastik/lainnya
+            except Exception as e:
+                log("detail material gagal (%s): %s" % (m.name, e))
         hitung[tipe] = hitung.get(tipe, 0) + 1
     log("MATERIAL: %s; %d tekstur hilang diganti warna dasar material (tekstur lain dipertahankan)" % (", ".join("%s %d" % (k, v) for k, v in sorted(hitung.items())), gambar_hilang_n))
 
@@ -556,28 +735,27 @@ def buat_lantai(info):
     me.update()
     o = bpy.data.objects.new("TW_Lantai", me)
     bpy.context.scene.collection.objects.link(o)
-    o.location = (info["c"].x, info["c"].y, info["lantai"] - 0.002)
-    if PETA == "bengkel":
-        # di dalam bengkel: bidang ini cuma penahan cahaya dari bawah, kamera melihat lantai bengkel asli
-        o.location.z = info["lantai"] - 0.03
-        try:
-            if hasattr(o, "visible_camera"):
-                o.visible_camera = False
-            else:
-                o.cycles_visibility.camera = False
-        except Exception:
-            pass
     mat = bpy.data.materials.get("TW_Lantai") or bpy.data.materials.new("TW_Lantai")
     mat.use_nodes = True
     b = principled(mat)
-    if b is not None:
-        b.inputs["Base Color"].default_value = (LANTAI_WARNA, LANTAI_WARNA, LANTAI_WARNA * 1.05, 1.0)
-        set_in(b, ["Roughness"], LANTAI_ROUGHNESS)
-        set_in(b, ["Metallic"], 0.0)
-        set_in(b, ["Specular", "Specular IOR Level"], 0.6)
+    if PETA == "bengkel":
+        # 3 cm di bawah lantai bengkel: menahan cahaya dari bawah dan jadi beton di luar tepi lantai (tidak ada lubang gelap)
+        o.location = (info["c"].x, info["c"].y, info["lantai"] - 0.03)
+        if b is not None:
+            b.inputs["Base Color"].default_value = (0.16, 0.155, 0.15, 1.0)
+            set_in(b, ["Roughness"], 0.65)
+            set_in(b, ["Metallic"], 0.0)
+        log("LANTAI : beton di luar tepi lantai bengkel (supaya tidak ada lubang gelap di kamera)")
+    else:
+        o.location = (info["c"].x, info["c"].y, info["lantai"] - 0.002)
+        if b is not None:
+            b.inputs["Base Color"].default_value = (LANTAI_WARNA, LANTAI_WARNA, LANTAI_WARNA * 1.05, 1.0)
+            set_in(b, ["Roughness"], LANTAI_ROUGHNESS)
+            set_in(b, ["Metallic"], 0.0)
+            set_in(b, ["Specular", "Specular IOR Level"], 0.6)
+        log("LANTAI : lantai studio hitam mengkilap (roughness %.2f)" % LANTAI_ROUGHNESS)
     me.materials.clear()
     me.materials.append(mat)
-    log("LANTAI : lantai studio hitam mengkilap (roughness %.2f)" % LANTAI_ROUGHNESS)
 
 
 def tambah_lampu(info):
@@ -588,6 +766,46 @@ def tambah_lampu(info):
     d = info["d"]
     s = Vector((-d.y, d.x, 0))
     c = info["c"]
+    if PETA == "bengkel":
+        cam = bpy.context.scene.camera
+        if cam is not None:
+            ke_cam = Vector((cam.location.x - c.x, cam.location.y - c.y, 0))
+            if ke_cam.length > 0.1:
+                ke_cam.normalize()
+            else:
+                ke_cam = -d
+        else:
+            ke_cam = -d
+        sam = Vector((-ke_cam.y, ke_cam.x, 0))
+        z0 = c.z
+        daftar = [
+            # cahaya hangat dari arah pintu depan (di sisi kamera, agak ke samping)
+            ("TW_Softbox_pintu", c + ke_cam * 2.8 + sam * 1.6 + Vector((0, 0, 1.8)), (2.6, 1.8), 380.0, (1.0, 0.84, 0.66)),
+            # dua lampu neon langit-langit, putih agak dingin
+            ("TW_Softbox_neon1", c + d * 0.7 + Vector((0, 0, 2.75)), (1.4, 0.14), 90.0, (0.92, 0.96, 1.0)),
+            ("TW_Softbox_neon2", c - d * 0.7 + Vector((0, 0, 2.75)), (1.4, 0.14), 90.0, (0.92, 0.96, 1.0)),
+            # isi bayangan, lembut, dari sisi seberang
+            ("TW_Softbox_isi", c - ke_cam * 1.5 - sam * 2.2 + Vector((0, 0, 1.0)), (2.0, 1.0), 110.0, (0.85, 0.92, 1.0)),
+        ]
+        for nama, pos, (lebar, tinggi), watt, warna in daftar:
+            ld = bpy.data.lights.new(nama, "AREA")
+            ld.shape = "RECTANGLE"
+            ld.size = lebar
+            ld.size_y = tinggi
+            ld.energy = watt * STUDIO_KUAT
+            ld.color = warna
+            o = bpy.data.objects.new(nama, ld)
+            bpy.context.scene.collection.objects.link(o)
+            o.location = pos
+            target = Vector((c.x, c.y, c.z + 0.5))
+            o.rotation_euler = (target - pos).to_track_quat("-Z", "Y").to_euler()
+            if hasattr(o, "visible_camera"):
+                o.visible_camera = False
+            cv = getattr(o, "cycles_visibility", None)
+            if cv is not None:
+                cv.camera = False
+        log("STUDIO : cahaya bengkel: 1 lampu hangat dari pintu, 2 neon langit-langit, 1 isi bayangan, kuat x%.2f" % STUDIO_KUAT)
+        return
     daftar = [
         ("TW_Softbox_atas", c + Vector((0, 0, 2.6)), (2.8, 1.8), 350.0),
         ("TW_Softbox_kiri", c + s * 2.3 + d * 0.3 + Vector((0, 0, 0.8)), (2.4, 0.5), 200.0),
@@ -645,10 +863,11 @@ def tweak_kamera(info):
                             bebas = min(bebas, r[1] - 0.35)
                     # latar di belakang motor harus tembok bengkel, bukan tepi lantai/ruang kosong
                     ada_latar = sinar(b, asal + Vector((0, 0, 0.8)), -ar) is not None
-                    skor = bebas if ada_latar else bebas - 50.0
+                    jj = max(1.5, min(KAMERA_JARAK, bebas))
+                    skor = jj - (0.0 if ada_latar else 50.0)
                     if terbaik is None or skor > terbaik[2] + 0.01:
-                        terbaik = (bebas, a_deg, skor)
-                    if bebas >= KAMERA_JARAK and ada_latar:
+                        terbaik = (jj, a_deg, skor)
+                    if jj >= KAMERA_JARAK - 0.01 and ada_latar:
                         break
                 jarak = max(1.5, min(KAMERA_JARAK, terbaik[0]))
                 sudut = terbaik[1]
@@ -656,23 +875,41 @@ def tweak_kamera(info):
         a = math.radians(sudut)
         arah = d * math.cos(a) + s * math.sin(a)
         cam.location = asal + arah * jarak
+        lensa = KAMERA_LENSA
+        if jarak < KAMERA_JARAK - 0.05:
+            lensa = max(24, KAMERA_LENSA * jarak / KAMERA_JARAK)   # lebih dekat -> lensa lebih lebar supaya motor tetap muat
         target = Vector((info["c"].x, info["c"].y, info["lantai"] + info["tinggi"] * 0.42))
         cam.rotation_euler = (target - cam.location).to_track_quat("-Z", "Y").to_euler()
-        cam.data.lens = KAMERA_LENSA
+        cam.data.lens = lensa
         cam.data.clip_end = max(cam.data.clip_end, 500)
-        log("KAMERA : %.1f m dari motor, sudut %d derajat, tinggi %.2f m, lensa %d mm" % (jarak, sudut, KAMERA_TINGGI, KAMERA_LENSA))
+        log("KAMERA : %.1f m dari motor, sudut %d derajat, tinggi %.2f m, lensa %d mm" % (jarak, sudut, KAMERA_TINGGI, lensa))
     if RENDER_CYCLES:
         try:
             sc.render.engine = "CYCLES"
             if SAMPLES:
                 sc.cycles.samples = SAMPLES
+            cy = sc.cycles
+            for atribut, nilai in (("max_bounces", PANTUL), ("diffuse_bounces", 5), ("glossy_bounces", 8),
+                                   ("transmission_bounces", 8), ("transparent_max_bounces", 12), ("volume_bounces", 0),
+                                   ("blur_glossy", 1.0), ("caustics_reflective", False), ("caustics_refractive", False),
+                                   ("use_adaptive_sampling", True), ("adaptive_threshold", 0.01), ("adaptive_min_samples", 32),
+                                   ("sample_clamp_direct", 0.0)):
+                try:
+                    setattr(cy, atribut, nilai)
+                except Exception:
+                    pass
+            try:
+                sc.cycles.film_exposure = 1.0
+                sc.render.filter_size = 1.3
+            except Exception:
+                pass
             for tujuan in (sc.cycles, bpy.context.view_layer.cycles):
                 try:
                     tujuan.use_denoising = True
                 except Exception:
                     pass
             try:
-                sc.cycles.sample_clamp_indirect = 10.0
+                sc.cycles.sample_clamp_indirect = 6.0
             except Exception:
                 pass
             log("RENDER : Cycles, samples %s, denoise nyala" % SAMPLES)
@@ -735,6 +972,18 @@ def efek_kamera(info):
             ld.inputs["Dispersion"].default_value = 0.02 * EFEK_LENSA
             nt.links.new(arus, ld.inputs["Image"])
             arus = ld.outputs["Image"]
+        if GRADING > 0:
+            try:
+                cb = tambah("CompositorNodeColorBalance", "TW_Grade")
+                cb.correction_method = "LIFT_GAMMA_GAIN"
+                g = GRADING
+                cb.lift = (1.0 - 0.015 * g, 1.0 - 0.005 * g, 1.0 + 0.02 * g)
+                cb.gamma = (1.0, 1.0, 1.0)
+                cb.gain = (1.0 + 0.05 * g, 1.0 + 0.01 * g, 1.0 - 0.06 * g)
+                nt.links.new(arus, cb.inputs["Image"])
+                arus = cb.outputs["Image"]
+            except Exception as e:
+                log("GRADING gagal: %s" % e)
         if EFEK_VIGNET > 0:
             m = tambah("CompositorNodeEllipseMask", "TW_VigMask")
             m.x, m.y, m.width, m.height = 0.5, 0.5, 0.95, 0.85
@@ -788,7 +1037,7 @@ def main():
         info = siapkan_motor()
     except Exception as e:
         log("MOTOR gagal disiapkan: %s" % e)
-    for fn in (atur_peta, tweak_material):
+    for fn in (atur_peta, tweak_material, tweak_peta_material):
         try:
             fn()
         except Exception as e:
