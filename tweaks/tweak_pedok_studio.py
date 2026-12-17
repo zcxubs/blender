@@ -27,7 +27,7 @@ CAT_PERNIS = 1.0                    # lapisan pernis cat
 KROM_ROUGHNESS = 0.12              # chrome asli (jari-jari, bagian berpantulan 1.5): nyaris cermin
 POLES_ROUGHNESS = 0.16             # baja/knalpot poles
 LOGAM_ROUGHNESS = 0.36              # besi/chrome/knalpot (makin besar makin tidak silau)
-RANGKA_WARNA = "asli"               # "asli" = ikut tekstur/material bawaan mod. Mau hitam? isi (0.012, 0.012, 0.014)
+RANGKA_WARNA = (0.012, 0.012, 0.014)  # tekstur asli rangka (neon pearl) hilang dari file mod. Default hitam; isi "asli" untuk abu-abu chrome, atau warna lain (r, g, b)
 RANGKA_ROUGHNESS = 0.38
 MESIN_WARNA = "asli"                # "asli" = ikut tekstur/material bawaan mod. Mau aluminium doff? isi (0.30, 0.31, 0.33)
 MESIN_ROUGHNESS = 0.62
@@ -629,7 +629,9 @@ def tweak_material():
                 if nmk.startswith("knalpot"):
                     met, kasar = 1.0, POLES_ROUGHNESS          # pipa knalpot baja poles
                 else:
-                    met, kasar = 0.9, LOGAM_ROUGHNESS           # pantulan sedang: logam satin (bukan cermin)
+                    # pantulan lemah/sedang (0.05 - 0.5): abu-abu satin, logamnya sebanding dengan angka pantulan asli
+                    met = max(0.0, min(1.0, r / 1.5))
+                    kasar = 0.5 - 0.3 * met
             elif r >= 0.05:
                 mode = "gelap"
                 met, kasar = 0.0, 0.4
