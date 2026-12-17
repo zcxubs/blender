@@ -341,12 +341,16 @@ def tambah_detail(m, kasar, var=0.1, skala_k=30.0, bump=0.0, skala_b=200.0, koto
         nz = _n(nt, "ShaderNodeTexNoise", "TW_NoiseK", x0 + 200, y0 + 300)
         nz.inputs["Scale"].default_value = skala_k
         nz.inputs["Detail"].default_value = 6.0
-        mr = _n(nt, "ShaderNodeMapRange", "TW_RangeK", x0 + 400, y0 + 300)
-        mr.inputs["To Min"].default_value = max(0.02, kasar - var)
-        mr.inputs["To Max"].default_value = min(1.0, kasar + var * 1.3)
+        mr = _n(nt, "ShaderNodeValToRGB", "TW_RangeK", x0 + 400, y0 + 300)
+        lo_k = max(0.02, kasar - var)
+        hi_k = min(1.0, kasar + var * 1.3)
+        mr.color_ramp.elements[0].position = 0.0
+        mr.color_ramp.elements[0].color = (lo_k, lo_k, lo_k, 1.0)
+        mr.color_ramp.elements[1].position = 1.0
+        mr.color_ramp.elements[1].color = (hi_k, hi_k, hi_k, 1.0)
         ln.new(tc.outputs["Object"], nz.inputs["Vector"])
-        ln.new(nz.outputs["Fac"], mr.inputs["Value"])
-        ln.new(mr.outputs["Result"], b.inputs["Roughness"])
+        ln.new(nz.outputs["Fac"], mr.inputs["Fac"])
+        ln.new(mr.outputs["Color"], b.inputs["Roughness"])
     # 2. bump halus + tepi membulat
     if (bump > 0 or bevel) and not b.inputs["Normal"].is_linked:
         sumber = None
@@ -384,9 +388,11 @@ def tambah_detail(m, kasar, var=0.1, skala_k=30.0, bump=0.0, skala_b=200.0, koto
         nn = _n(nt, "ShaderNodeTexNoise", "TW_NoiseN", x0 + 200, y0 - 550)
         nn.inputs["Scale"].default_value = 6.0
         nn.inputs["Detail"].default_value = 8.0
-        mr2 = _n(nt, "ShaderNodeMapRange", "TW_RangeN", x0 + 400, y0 - 550)
-        mr2.inputs["To Min"].default_value = noda
-        mr2.inputs["To Max"].default_value = 1.0
+        mr2 = _n(nt, "ShaderNodeValToRGB", "TW_RangeN", x0 + 400, y0 - 550)
+        mr2.color_ramp.elements[0].position = 0.0
+        mr2.color_ramp.elements[0].color = (noda, noda, noda, 1.0)
+        mr2.color_ramp.elements[1].position = 1.0
+        mr2.color_ramp.elements[1].color = (1.0, 1.0, 1.0, 1.0)
         kali = _n(nt, "ShaderNodeMath", "TW_Kali", x0 + 600, y0 - 400)
         kali.operation = "MULTIPLY"
         rp = _n(nt, "ShaderNodeValToRGB", "TW_Ramp", x0 + 800, y0 - 400)
@@ -396,9 +402,9 @@ def tambah_detail(m, kasar, var=0.1, skala_k=30.0, bump=0.0, skala_b=200.0, koto
         rp.color_ramp.elements[1].position = 1.0
         rp.color_ramp.elements[1].color = (1.0, 1.0, 1.0, 1.0)
         ln.new(tc.outputs["Object"], nn.inputs["Vector"])
-        ln.new(nn.outputs["Fac"], mr2.inputs["Value"])
+        ln.new(nn.outputs["Fac"], mr2.inputs["Fac"])
         ln.new(ao.outputs["AO"], kali.inputs[0])
-        ln.new(mr2.outputs["Result"], kali.inputs[1])
+        ln.new(mr2.outputs["Color"], kali.inputs[1])
         ln.new(kali.outputs["Value"], rp.inputs["Fac"])
         mx = _n(nt, "ShaderNodeMixRGB", "TW_Grime", x0 + 1000, y0 - 200)
         mx.blend_type = "MULTIPLY"
