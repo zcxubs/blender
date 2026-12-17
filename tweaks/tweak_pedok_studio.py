@@ -24,6 +24,7 @@ MOTOR_TENGAH = True                 # True = motor digeser ke tengah (0,0) dan b
 CAT_WARNA = "asli"                  # "asli" = pakai warna cat bawaan model; atau misal (0.6, 0.02, 0.02)
 CAT_ROUGHNESS = 0.22                # cat bodi (tangki, rangka)
 CAT_PERNIS = 1.0                    # lapisan pernis cat
+ALUMINIUM_ROUGHNESS = 0.38          # mesin, stang, radiator, tangki dll yang teksturnya logam abu-abu: aluminium/besi satin
 KROM_ROUGHNESS = 0.12              # chrome asli (jari-jari, bagian berpantulan 1.5): nyaris cermin
 POLES_ROUGHNESS = 0.16             # baja/knalpot poles
 LOGAM_ROUGHNESS = 0.36              # besi/chrome/knalpot (makin besar makin tidak silau)
@@ -510,6 +511,14 @@ def refleksi(mat):
         return None, None
 
 
+def env_chrome(mat):
+    """Material yang di mod aslinya diberi efek pantulan bertipe 'chrome' (misal hub roda)."""
+    try:
+        return str(mat["dff"].get("env_map_tex", "")).lower() == "chrome"
+    except Exception:
+        return False
+
+
 def klasifikasi(mat, b):
     """Tipe dari nama saja untuk bagian yang jelas: KACA, KARET, JOK, CAT. Sisanya AUTO (ikut angka pantulan model)."""
     nm = mat.name.lower()
@@ -621,7 +630,16 @@ def tweak_material():
             lum_t = m.get("tw_lum", -1.0)
             if lum_t is None or lum_t < 0:
                 lum_t = 0.6 if min(asli) > 0.5 else 0.3
-            if r >= 1.0 and (m.get("tw_krom") or lum_t >= 0.4):
+            if env_chrome(m):
+                # efek 'chrome' bawaan mod di atas dasar hitam = tampil chrome (hub roda dll), bukan hitam datar
+                mode = "chrome"
+                met, kasar = 1.0, KROM_ROUGHNESS
+                for l in list(bc.links):
+                    if l.from_node.type == "TEX_IMAGE" and lum_t < 0.4:
+                        m.node_tree.links.remove(l)
+                if not bc.links:
+                    bc.default_value = (0.85, 0.85, 0.88, 1.0)
+            elif r >= 1.0 and (m.get("tw_krom") or lum_t >= 0.4):
                 mode = "chrome"
                 met, kasar = 1.0, KROM_ROUGHNESS
             elif r >= 0.05 and lum_t >= 0.4:
@@ -629,9 +647,8 @@ def tweak_material():
                 if nmk.startswith("knalpot"):
                     met, kasar = 1.0, POLES_ROUGHNESS          # pipa knalpot baja poles
                 else:
-                    # pantulan lemah/sedang (0.05 - 0.5): abu-abu satin, logamnya sebanding dengan angka pantulan asli
-                    met = max(0.0, min(1.0, r / 1.5))
-                    kasar = 0.5 - 0.3 * met
+                    # tekstur logam abu-abu (chrome_bg) dengan pantulan lemah/sedang: aluminium/besi satin (logam penuh, tidak cermin)
+                    met, kasar = 1.0, ALUMINIUM_ROUGHNESS
             elif r >= 0.05:
                 mode = "gelap"
                 met, kasar = 0.0, 0.4
