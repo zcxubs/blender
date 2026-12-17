@@ -630,7 +630,7 @@ def tweak_material():
             lum_t = m.get("tw_lum", -1.0)
             if lum_t is None or lum_t < 0:
                 lum_t = 0.6 if min(asli) > 0.5 else 0.3
-            if env_chrome(m):
+            if env_chrome(m) and nmk.startswith(("wheel_front.0", "wheel_rear.0", "slgrad.1")):
                 # efek 'chrome' bawaan mod di atas dasar hitam = tampil chrome (hub roda dll), bukan hitam datar
                 mode = "chrome"
                 met, kasar = 1.0, KROM_ROUGHNESS
@@ -642,7 +642,7 @@ def tweak_material():
             elif r >= 1.0 and (m.get("tw_krom") or lum_t >= 0.4):
                 mode = "chrome"
                 met, kasar = 1.0, KROM_ROUGHNESS
-            elif r >= 0.05 and lum_t >= 0.4:
+            elif r >= 0.05 and lum_t >= 0.4 and (m.get("tw_krom") or nmk.startswith("knalpot")):
                 mode = "logam"
                 if nmk.startswith("knalpot"):
                     met, kasar = 1.0, POLES_ROUGHNESS          # pipa knalpot baja poles
