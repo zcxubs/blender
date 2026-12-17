@@ -61,7 +61,7 @@ EFEK_VIGNET = 0.3
 RENDER_CYCLES = True
 SAMPLES = 384                       # makin besar makin halus tapi render lama (adaptive sampling nyala, jadi tidak selalu penuh)
 PANTUL = 12                         # jumlah pantulan cahaya (bounce) total
-DETAIL_MATERIAL = True              # variasi kilap, bump halus, kotor di semua material motor
+DETAIL_MATERIAL = False             # variasi kilap, bump halus, kotor di semua material motor
 DETAIL_PETA = True                  # kotor dan variasi kilap di lantai/dinding bengkel
 DEBU = 0.6                          # kotor/debu di celah (0 = bersih, 1 = kotor)
 BEVEL = True                        # tepi benda sedikit membulat supaya menangkap cahaya
@@ -640,10 +640,9 @@ def tweak_material():
             set_in(b, ["Metallic"], met)
             set_in(b, ["Roughness"], kasar)
             if mode == "gelap":
-                try:
-                    tambah_pantulan(m, b, r * 0.9)
-                except Exception as e:
-                    log("pantulan gagal (%s): %s" % (m.name, e))
+                # dasar gelap + pantulan kuat: tekstur TETAP kelihatan, kilapnya lewat pernis (bukan lapisan cermin yang menutupi tekstur)
+                set_in(b, ["Clearcoat", "Coat Weight"], max(0.0, min(1.0, r / 1.5)))
+                set_in(b, ["Clearcoat Roughness", "Coat Roughness"], 0.08)
         if tipe != "KACA":
             try:
                 m.blend_method = "OPAQUE"
