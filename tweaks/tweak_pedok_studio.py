@@ -24,9 +24,9 @@ MOTOR_TENGAH = True                 # True = motor digeser ke tengah (0,0) dan b
 CAT_WARNA = "asli"                  # "asli" = pakai warna cat bawaan model; atau misal (0.6, 0.02, 0.02)
 CAT_ROUGHNESS = 0.22                # cat bodi (tangki, rangka)
 CAT_PERNIS = 1.0                    # lapisan pernis cat
-KROM_ROUGHNESS = 0.06              # chrome asli (jari-jari, bagian berpantulan 1.5): nyaris cermin
+KROM_ROUGHNESS = 0.12              # chrome asli (jari-jari, bagian berpantulan 1.5): nyaris cermin
 POLES_ROUGHNESS = 0.16             # baja/knalpot poles
-LOGAM_ROUGHNESS = 0.38              # besi/chrome/knalpot (makin besar makin tidak silau)
+LOGAM_ROUGHNESS = 0.36              # besi/chrome/knalpot (makin besar makin tidak silau)
 RANGKA_WARNA = "asli"               # "asli" = ikut tekstur/material bawaan mod. Mau hitam? isi (0.012, 0.012, 0.014)
 RANGKA_ROUGHNESS = 0.38
 MESIN_WARNA = "asli"                # "asli" = ikut tekstur/material bawaan mod. Mau aluminium doff? isi (0.30, 0.31, 0.33)
@@ -626,7 +626,10 @@ def tweak_material():
                 met, kasar = 1.0, KROM_ROUGHNESS
             elif r >= 0.05 and lum_t >= 0.4:
                 mode = "logam"
-                met, kasar = 1.0, POLES_ROUGHNESS
+                if nmk.startswith("knalpot"):
+                    met, kasar = 1.0, POLES_ROUGHNESS          # pipa knalpot baja poles
+                else:
+                    met, kasar = 0.9, LOGAM_ROUGHNESS           # pantulan sedang: logam satin (bukan cermin)
             elif r >= 0.05:
                 mode = "gelap"
                 met, kasar = 0.0, 0.4
